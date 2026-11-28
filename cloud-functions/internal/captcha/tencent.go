@@ -30,6 +30,12 @@ func newTencentVerifier(cfg config.Config) *tencentVerifier {
 
 	settings := profile.NewClientProfile()
 	settings.HttpProfile.ReqTimeout = 5
+	switch cfg.TencentCaptchaEndpoint {
+	case "", "captcha.tencentcloudapi.com", "captcha.intl.tencentcloudapi.com":
+		settings.HttpProfile.Endpoint = cfg.TencentCaptchaEndpoint
+	default:
+		return nil
+	}
 	client, err := tencentcaptcha.NewClient(common.NewCredential(secretID, secretKey), "", settings)
 	if err != nil {
 		return nil

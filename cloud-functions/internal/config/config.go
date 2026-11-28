@@ -17,6 +17,7 @@
 //	CAPTCHA_APP_SECRET_KEY — 腾讯云验证码应用密钥，仅服务端使用
 //	TENCENTCLOUD_SECRET_ID  — 有验证码票据核验权限的腾讯云 API SecretId
 //	TENCENTCLOUD_SECRET_KEY — 对应的腾讯云 API SecretKey
+//	TENCENTCLOUD_CAPTCHA_ENDPOINT — 腾讯云验证码 API 域名，国际站使用 captcha.intl.tencentcloudapi.com
 //	CLOUDFLARE_SECRET_KEY — Cloudflare Turnstile 服务端密钥
 //	CLOUDFLARE_URL        — Cloudflare Turnstile 验证接口 URL
 package config
@@ -56,6 +57,7 @@ type Config struct {
 	TencentSecretKey         string
 	TencentCaptchaAppID      string
 	TencentAppSecretKey      string
+	TencentCaptchaEndpoint   string
 	GeetestID                string
 	GeetestKey               string
 	GeetestURL               string
@@ -129,6 +131,7 @@ func Load() Config {
 		TencentSecretKey:         os.Getenv("TENCENTCLOUD_SECRET_KEY"),
 		TencentCaptchaAppID:      captchaAppID,
 		TencentAppSecretKey:      os.Getenv("CAPTCHA_APP_SECRET_KEY"),
+		TencentCaptchaEndpoint:   strings.TrimSpace(os.Getenv("TENCENTCLOUD_CAPTCHA_ENDPOINT")),
 		GeetestID:                os.Getenv("GEETEST_ID"),
 		GeetestKey:               os.Getenv("GEETEST_KEY"),
 		GeetestURL:               gtURL,

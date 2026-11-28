@@ -38,3 +38,10 @@ func TestLoadTencentCaptchaAppID(t *testing.T) {
 		t.Errorf("TencentCaptchaAppID = %q, want primary value", got)
 	}
 }
+
+func TestLoadTencentCaptchaEndpoint(t *testing.T) {
+	t.Setenv("TENCENTCLOUD_CAPTCHA_ENDPOINT", " captcha.intl.tencentcloudapi.com ")
+	if got := Load().TencentCaptchaEndpoint; got != "captcha.intl.tencentcloudapi.com" {
+		t.Errorf("TencentCaptchaEndpoint = %q, want international endpoint", got)
+	}
+}
