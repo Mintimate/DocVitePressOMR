@@ -11,36 +11,49 @@
 package captcha
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"cloud-functions/internal/config"
 )
 
+// ErrUnavailable means the provider could not verify a submitted ticket.
+var ErrUnavailable = errors.New("验证码服务暂时不可用，请稍后重试")
+
 // Service 验证码服务
 type Service struct {
 	cfg     config.Config
-	enabled bool
 	client  *http.Client
+	tencent *tencentVerifier
 }
 
 // NewService 创建验证码服务实例
 func NewService(cfg config.Config) *Service {
-	enabled := cfg.CaptchaEnabled
-	return &Service{
-		cfg:     cfg,
-		enabled: enabled,
-		client:  &http.Client{Timeout: 10 * time.Second},
+	service := &Service{
+		cfg: cfg,
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
+	if service.IsEnabled() && cfg.CaptchaType == "tencent" {
+		service.tencent = newTencentVerifier(cfg)
+	}
+	return service
 }
 
 // IsEnabled 检查验证码服务是否启用
 func (s *Service) IsEnabled() bool {
-	return s.enabled
+	return s.cfg.CaptchaEnabled
 }
 
 // GetType 获取验证码类型
@@ -49,44 +62,36 @@ func (s *Service) GetType() string {
 }
 
 // Verify 根据验证码类型进行验证
-func (s *Service) Verify(params map[string]string) (bool, error) {
-	if !s.enabled {
+func (s *Service) Verify(ctx context.Context, params map[string]string) (bool, error) {
+	if !s.IsEnabled() {
 		return true, nil
 	}
 
 	switch s.cfg.CaptchaType {
 	case "cloudflare":
-		return s.verifyCloudflareTurnstile(params)
+		return s.verifyCloudflareTurnstile(ctx, params)
 	case "tencent":
-		return s.verifyTencent(params)
+		return s.tencent.verify(ctx, params)
 	case "geetest":
-		return s.verifyGeetest(params)
+		return s.verifyGeetest(ctx, params)
 	case "google_v2", "google_v3":
-		return s.verifyGoogleRecaptcha(params)
+		return s.verifyGoogleRecaptcha(ctx, params)
 	default:
-		return false, fmt.Errorf("不支持的验证码类型: %s", s.cfg.CaptchaType)
+		return false, ErrUnavailable
 	}
 }
 
 // ── Cloudflare Turnstile ──────────────────────────────────────────────────────
 
-// CloudflareTurnstileResponse Cloudflare Turnstile 响应结构
-type CloudflareTurnstileResponse struct {
-	Success    bool     `json:"success"`
-	ErrorCodes []string `json:"error-codes,omitempty"`
-}
-
-func (s *Service) verifyCloudflareTurnstile(params map[string]string) (bool, error) {
+func (s *Service) verifyCloudflareTurnstile(ctx context.Context, params map[string]string) (bool, error) {
 	token := params["token"]
 	userIP := params["userIP"]
 
-	if token == "" {
-		return false, fmt.Errorf("Cloudflare Turnstile token 不能为空")
+	if token == "" || len(token) > 2048 {
+		return false, nil
 	}
-
-	// 容灾票据直接通过
-	if len(token) > 12 && token[:12] == "cf_fallback_" {
-		return true, nil
+	if strings.TrimSpace(s.cfg.CloudflareSecretKey) == "" {
+		return false, ErrUnavailable
 	}
 
 	data := url.Values{}
@@ -96,55 +101,34 @@ func (s *Service) verifyCloudflareTurnstile(params map[string]string) (bool, err
 		data.Set("remoteip", userIP)
 	}
 
-	resp, err := s.client.PostForm(s.cfg.CloudflareURL, data)
+	resp, err := s.postForm(ctx, s.cfg.CloudflareURL, data)
 	if err != nil {
-		return false, fmt.Errorf("Cloudflare Turnstile 验证请求失败: %v", err)
+		return false, ErrUnavailable
 	}
 	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, fmt.Errorf("读取 Cloudflare Turnstile 响应失败: %v", err)
+	if resp.StatusCode != http.StatusOK {
+		return false, ErrUnavailable
 	}
 
-	var result CloudflareTurnstileResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return false, fmt.Errorf("解析 Cloudflare Turnstile 响应失败: %v", err)
+	const maxResponseBytes = 16 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil || len(body) > maxResponseBytes {
+		return false, ErrUnavailable
 	}
-
-	if !result.Success {
-		errorMsg := "Cloudflare Turnstile 验证失败"
-		if len(result.ErrorCodes) > 0 {
-			errorMsg += fmt.Sprintf(": %v", result.ErrorCodes)
+	var result struct {
+		Success    *bool    `json:"success"`
+		ErrorCodes []string `json:"error-codes"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || result.Success == nil {
+		return false, ErrUnavailable
+	}
+	for _, code := range result.ErrorCodes {
+		switch code {
+		case "missing-input-secret", "invalid-input-secret", "internal-error":
+			return false, ErrUnavailable
 		}
-		return false, fmt.Errorf(errorMsg)
 	}
-
-	return true, nil
-}
-
-// ── 腾讯云验证码 ──────────────────────────────────────────────────────────────
-
-func (s *Service) verifyTencent(params map[string]string) (bool, error) {
-	ticket := params["ticket"]
-	randstr := params["randstr"]
-
-	if ticket == "" || randstr == "" {
-		return false, fmt.Errorf("腾讯云验证码 ticket 和 randstr 不能为空")
-	}
-
-	// 腾讯云验证码需要通过 API 调用验证，这里简化处理
-	// 实际生产环境应使用腾讯云 SDK 或 REST API
-	ticketPreview := ticket
-	if len(ticketPreview) > 8 {
-		ticketPreview = ticketPreview[:8]
-	}
-	randstrPreview := randstr
-	if len(randstrPreview) > 8 {
-		randstrPreview = randstrPreview[:8]
-	}
-	fmt.Printf("[Captcha] 腾讯云验证码验证: ticket=%s, randstr=%s\n", ticketPreview, randstrPreview)
-	return true, nil
+	return *result.Success, nil
 }
 
 // ── 极验验证码 ────────────────────────────────────────────────────────────────
@@ -155,7 +139,7 @@ type GeetestResponse struct {
 	Reason string `json:"reason"`
 }
 
-func (s *Service) verifyGeetest(params map[string]string) (bool, error) {
+func (s *Service) verifyGeetest(ctx context.Context, params map[string]string) (bool, error) {
 	lotNumber := params["lotNumber"]
 	captchaOutput := params["captchaOutput"]
 	passToken := params["passToken"]
@@ -172,7 +156,7 @@ func (s *Service) verifyGeetest(params map[string]string) (bool, error) {
 	data.Set("gen_time", genTime)
 	data.Set("captcha_id", s.cfg.GeetestID)
 
-	resp, err := s.client.PostForm(s.cfg.GeetestURL, data)
+	resp, err := s.postForm(ctx, s.cfg.GeetestURL, data)
 	if err != nil {
 		return false, fmt.Errorf("极验验证码验证请求失败: %v", err)
 	}
@@ -205,7 +189,7 @@ type GoogleRecaptchaResponse struct {
 	ErrorCodes []string `json:"error-codes,omitempty"`
 }
 
-func (s *Service) verifyGoogleRecaptcha(params map[string]string) (bool, error) {
+func (s *Service) verifyGoogleRecaptcha(ctx context.Context, params map[string]string) (bool, error) {
 	token := params["token"]
 	userIP := params["userIP"]
 
@@ -220,7 +204,7 @@ func (s *Service) verifyGoogleRecaptcha(params map[string]string) (bool, error) 
 		data.Set("remoteip", userIP)
 	}
 
-	resp, err := s.client.PostForm(s.cfg.GoogleRecaptchaURL, data)
+	resp, err := s.postForm(ctx, s.cfg.GoogleRecaptchaURL, data)
 	if err != nil {
 		return false, fmt.Errorf("Google reCAPTCHA 验证请求失败: %v", err)
 	}
@@ -245,4 +229,13 @@ func (s *Service) verifyGoogleRecaptcha(params map[string]string) (bool, error) 
 	}
 
 	return true, nil
+}
+
+func (s *Service) postForm(ctx context.Context, endpoint string, form url.Values) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return s.client.Do(req)
 }

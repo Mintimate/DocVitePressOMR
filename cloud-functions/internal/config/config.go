@@ -11,8 +11,12 @@
 //	AI_MCP_BASE_URL       — （可选）MCP 专用 AI 基础 URL，留空则复用 AI_BASE_URL
 //	RAG_SYSTEM_PROMPT     — （可选）RAG 系统提示词
 //	AGENT_BASE_URL        — （可选）Oh My Rime Agent 服务地址，默认 https://oh-my-rime.agent.mintimate.cc
-//	CAPTCHA_ENABLED       — 是否启用验证码: true / false，留空则根据 CAPTCHA_TYPE 是否非空判断
+//	CAPTCHA_ENABLED       — true 或 1 启用验证码，留空则根据 CAPTCHA_TYPE 是否非空判断
 //	CAPTCHA_TYPE          — 验证码类型: cloudflare / tencent / geetest / google_v2 / google_v3
+//	CAPTCHA_APP_ID        — 腾讯云验证码应用 ID
+//	CAPTCHA_APP_SECRET_KEY — 腾讯云验证码应用密钥，仅服务端使用
+//	TENCENTCLOUD_SECRET_ID  — 有验证码票据核验权限的腾讯云 API SecretId
+//	TENCENTCLOUD_SECRET_KEY — 对应的腾讯云 API SecretKey
 //	CLOUDFLARE_SECRET_KEY — Cloudflare Turnstile 服务端密钥
 //	CLOUDFLARE_URL        — Cloudflare Turnstile 验证接口 URL
 package config
@@ -91,10 +95,14 @@ func Load() Config {
 	}
 
 	// 验证码开关：优先读 CAPTCHA_ENABLED，否则根据 CAPTCHA_TYPE 是否非空判断
-	captchaType := os.Getenv("CAPTCHA_TYPE")
+	captchaType := strings.TrimSpace(os.Getenv("CAPTCHA_TYPE"))
 	captchaEnabled := captchaType != ""
-	if v := os.Getenv("CAPTCHA_ENABLED"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CAPTCHA_ENABLED")); v != "" {
 		captchaEnabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	captchaAppID := strings.TrimSpace(os.Getenv("CAPTCHA_APP_ID"))
+	if captchaAppID == "" {
+		captchaAppID = strings.TrimSpace(os.Getenv("AI_CAPTCHA_APP_ID"))
 	}
 
 	// MCP 专用 AI 基础 URL
@@ -119,7 +127,7 @@ func Load() Config {
 		CloudflareURL:            cfURL,
 		TencentSecretID:          os.Getenv("TENCENTCLOUD_SECRET_ID"),
 		TencentSecretKey:         os.Getenv("TENCENTCLOUD_SECRET_KEY"),
-		TencentCaptchaAppID:      os.Getenv("CAPTCHA_APP_ID"),
+		TencentCaptchaAppID:      captchaAppID,
 		TencentAppSecretKey:      os.Getenv("CAPTCHA_APP_SECRET_KEY"),
 		GeetestID:                os.Getenv("GEETEST_ID"),
 		GeetestKey:               os.Getenv("GEETEST_KEY"),

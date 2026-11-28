@@ -100,9 +100,16 @@ fi
 # 设置本地开发环境变量，覆盖 .env 中的生产配置
 # 确保前端 AI 聊天组件能正确定位到本地 Go Agent 代理
 export AI_AGENT_API_URL=http://localhost:9000/api/v1/agent/chat/stream
-export AGENT_BASE_URL=${AGENT_BASE_URL:-https://oh-my-rime.agent.mintimate.cc}
-export AI_ENABLE_CAPTCHA=true
-export AI_CAPTCHA_APP_ID=${CAPTCHA_APP_ID:-189904202}
+export AGENT_BASE_URL="${AGENT_BASE_URL:-https://oh-my-rime.agent.mintimate.cc}"
+
+# 两个进程共用 Go 的验证码开关，避免 Vite 从独立的环境文件开启验证码。
+if ! [[ "${CAPTCHA_ENABLED:-}" =~ [^[:space:]] ]]; then
+    if [[ "${CAPTCHA_TYPE:-}" =~ [^[:space:]] ]]; then
+        export CAPTCHA_ENABLED=true
+    else
+        export CAPTCHA_ENABLED=false
+    fi
+fi
 
 # 4. 启动 Go 后端
 echo -e "${GREEN}[后端]${NC} 启动 Go 服务 (端口 :9000)..."

@@ -34,7 +34,7 @@ yarn build
 | `UMAMI_CACHE_TTL_MS` | 浏览器缓存毫秒数，默认 300000 |
 | `UMAMI_EXCLUDE_HASH` | 采集时忽略锚点，默认 `true` |
 
-EdgeOne CLI 会拉取控制台配置到 `.env`，构建子进程也不会继承 CNB 的全部环境变量。因此流水线先运行 `.cnb/scripts/prepare-umami-env.mjs`，仅将以上六项公开配置写入被 Git 忽略的 `.env.production.local`，供 VitePress 构建读取。前三项缺失或配置无效时直接终止部署，避免发布没有统计栏的页面。无需在 EdgeOne 控制台重复配置这些变量。
+EdgeOne CLI 会拉取控制台配置到 `.env`，构建子进程也不会继承 CNB 的全部环境变量。因此流水线先运行 `.cnb/scripts/prepare-umami-env.mjs`，将以上六项公开配置写入被 Git 忽略的 `.env.production.local`，供 VitePress 构建读取。前三项缺失或配置无效时直接终止部署，避免发布没有统计栏的页面。无需在 EdgeOne 控制台重复配置这些统计变量。
 
 `.vitepress/config/umami.mjs` 只负责校验和挑选上述字段，具体站点值不写入源码。VitePress 在构建时将这几个公开字段写入 `themeConfig.umami`，其他环境变量不会由这条配置通道传给浏览器。共享 ID 会被浏览器使用，放在密钥仓库中是为了集中管理，不改变其公开分享属性。
 
@@ -49,6 +49,10 @@ EdgeOne CLI 会拉取控制台配置到 `.env`，构建子进程也不会继承 
 需要在 Markdown 中手动插入时，可使用 `<UmamiStats />`，或使用 `scope="site"` / `scope="page"` 只展示一类统计。页面 frontmatter 设置 `umami: false` 可隐藏该页统计。
 
 验证静态构建：`npm run build`。
+
+## 文档助手验证码
+
+启用腾讯云验证码时，参考 `.env.example` 配置 Go 云函数运行环境。流水线将 CNB 中提供的 `CAPTCHA_ENABLED` 和 `CAPTCHA_APP_ID` 写入前端构建配置，两项值应与 Go 运行环境一致。应用密钥及腾讯云 API 密钥仅用于 Go 运行环境。使用 `start-local.sh` 时，验证码配置从 `.env` 或 shell 环境读取。
 
 ## 特别感谢
 

@@ -7,8 +7,10 @@ package middleware
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -26,10 +28,12 @@ var sessionTokenSecret = generateSessionSecret()
 // sessionTokenExpiry session token 有效期（5 分钟）
 const sessionTokenExpiry = 5 * time.Minute
 
-func generateSessionSecret() string {
-	h := hmac.New(sha256.New, []byte("oh-my-rime-captcha-session"))
-	h.Write([]byte(time.Now().String()))
-	return hex.EncodeToString(h.Sum(nil))
+func generateSessionSecret() []byte {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		panic("无法生成验证码会话签名密钥")
+	}
+	return secret
 }
 
 // CaptchaMiddleware 验证码中间件
@@ -46,7 +50,7 @@ func NewCaptchaMiddleware(service *captcha.Service) *CaptchaMiddleware {
 func (m *CaptchaMiddleware) VerifyCaptcha() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 如果验证码服务未启用，跳过验证
-		if m.service == nil || !m.service.IsEnabled() {
+		if !m.service.IsEnabled() {
 			c.Next()
 			return
 		}
@@ -62,11 +66,15 @@ func (m *CaptchaMiddleware) VerifyCaptcha() gin.HandlerFunc {
 
 		// 验证验证码
 		if err := m.verifyCaptcha(c); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
+			status, code, message := http.StatusBadRequest, "captcha_required", err.Error()
+			if errors.Is(err, captcha.ErrUnavailable) {
+				status, code, message = http.StatusServiceUnavailable, "captcha_unavailable", captcha.ErrUnavailable.Error()
+			}
+			c.AbortWithStatusJSON(status, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"code":    code,
+				"message": message,
 			})
-			c.Abort()
 			return
 		}
 
@@ -84,7 +92,7 @@ func (m *CaptchaMiddleware) generateSessionToken(clientIP string) string {
 	expireAt := time.Now().Add(sessionTokenExpiry).Unix()
 	payload := fmt.Sprintf("%s|%d", clientIP, expireAt)
 
-	h := hmac.New(sha256.New, []byte(sessionTokenSecret))
+	h := hmac.New(sha256.New, sessionTokenSecret)
 	h.Write([]byte(payload))
 	signature := hex.EncodeToString(h.Sum(nil))
 
@@ -112,13 +120,13 @@ func (m *CaptchaMiddleware) verifySessionToken(token string, clientIP string) bo
 	if err != nil {
 		return false
 	}
-	if time.Now().Unix() > expireAt {
+	if time.Now().Unix() >= expireAt {
 		return false
 	}
 
 	// 验证签名
 	payload := fmt.Sprintf("%s|%s", tokenIP, expireStr)
-	h := hmac.New(sha256.New, []byte(sessionTokenSecret))
+	h := hmac.New(sha256.New, sessionTokenSecret)
 	h.Write([]byte(payload))
 	expectedSig := hex.EncodeToString(h.Sum(nil))
 
@@ -128,71 +136,44 @@ func (m *CaptchaMiddleware) verifySessionToken(token string, clientIP string) bo
 // verifyCaptcha 根据验证码类型从请求头提取参数并验证
 func (m *CaptchaMiddleware) verifyCaptcha(c *gin.Context) error {
 	captchaType := m.service.GetType()
-	clientIP := c.ClientIP()
+	params := map[string]string{"userIP": c.ClientIP()}
 
 	switch captchaType {
 	case "cloudflare":
-		token := c.GetHeader("X-Cf-Turnstile-Token")
-		if token == "" {
-			return fmt.Errorf("请完成 Cloudflare Turnstile 验证")
-		}
-		ok, err := m.service.Verify(map[string]string{"token": token, "userIP": clientIP})
-		if err != nil {
-			return fmt.Errorf("验证码验证失败: %v", err)
-		}
-		if !ok {
-			return fmt.Errorf("验证码验证失败，请重新验证")
+		params["token"] = c.GetHeader("X-Cf-Turnstile-Token")
+		if params["token"] == "" {
+			return errors.New("请完成 Cloudflare Turnstile 验证")
 		}
 
 	case "tencent":
-		ticket := c.GetHeader("X-Captcha-Ticket")
-		randstr := c.GetHeader("X-Captcha-Randstr")
-		if ticket == "" || randstr == "" {
-			return fmt.Errorf("请完成腾讯云验证码验证")
-		}
-		ok, err := m.service.Verify(map[string]string{"ticket": ticket, "randstr": randstr, "userIP": clientIP})
-		if err != nil {
-			return fmt.Errorf("验证码验证失败: %v", err)
-		}
-		if !ok {
-			return fmt.Errorf("验证码验证失败，请重新验证")
+		params["ticket"] = c.GetHeader("X-Captcha-Ticket")
+		params["randstr"] = c.GetHeader("X-Captcha-Randstr")
+		if params["ticket"] == "" || params["randstr"] == "" {
+			return errors.New("请完成腾讯云验证码验证")
 		}
 
 	case "geetest":
-		lotNumber := c.GetHeader("X-Geetest-Lot-Number")
-		captchaOutput := c.GetHeader("X-Geetest-Captcha-Output")
-		passToken := c.GetHeader("X-Geetest-Pass-Token")
-		genTime := c.GetHeader("X-Geetest-Gen-Time")
-		if lotNumber == "" || captchaOutput == "" || passToken == "" || genTime == "" {
-			return fmt.Errorf("请完成极验验证码验证")
-		}
-		ok, err := m.service.Verify(map[string]string{
-			"lotNumber": lotNumber, "captchaOutput": captchaOutput,
-			"passToken": passToken, "genTime": genTime,
-		})
-		if err != nil {
-			return fmt.Errorf("验证码验证失败: %v", err)
-		}
-		if !ok {
-			return fmt.Errorf("验证码验证失败，请重新验证")
+		params["lotNumber"] = c.GetHeader("X-Geetest-Lot-Number")
+		params["captchaOutput"] = c.GetHeader("X-Geetest-Captcha-Output")
+		params["passToken"] = c.GetHeader("X-Geetest-Pass-Token")
+		params["genTime"] = c.GetHeader("X-Geetest-Gen-Time")
+		if params["lotNumber"] == "" || params["captchaOutput"] == "" || params["passToken"] == "" || params["genTime"] == "" {
+			return errors.New("请完成极验验证码验证")
 		}
 
 	case "google_v2", "google_v3":
-		token := c.GetHeader("X-Recaptcha-Token")
-		if token == "" {
-			return fmt.Errorf("请完成 Google reCAPTCHA 验证")
+		params["token"] = c.GetHeader("X-Recaptcha-Token")
+		if params["token"] == "" {
+			return errors.New("请完成 Google reCAPTCHA 验证")
 		}
-		ok, err := m.service.Verify(map[string]string{"token": token, "userIP": clientIP})
-		if err != nil {
-			return fmt.Errorf("验证码验证失败: %v", err)
-		}
-		if !ok {
-			return fmt.Errorf("验证码验证失败，请重新验证")
-		}
-
-	default:
-		return fmt.Errorf("不支持的验证码类型: %s", captchaType)
 	}
 
+	ok, err := m.service.Verify(c.Request.Context(), params)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("验证码验证失败，请重新验证")
+	}
 	return nil
 }

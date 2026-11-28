@@ -1,35 +1,24 @@
 import { defineConfig, loadEnv } from 'vite'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
+import { resolveCaptchaBuildEnv } from './.vitepress/config/captcha.mjs'
 
 export default defineConfig(({ mode }) => {
-  // 加载环境变量
   const env = loadEnv(mode, process.cwd(), '')
-  
-  // 统一暴露 AI_ 和 CAPTCHA_ 开头的环境变量给前端
-  // 排除后端独有的敏感变量，防止密钥泄露到客户端
-  const allowedPrefixes = ['AI_', 'CAPTCHA_']
-  const excludeKeys = [
-    'AI_API_KEY',
-    'AI_BASE_URL',
-    'AI_MODEL',
-    'CAPTCHA_APP_SECRET_KEY',
-    'CAPTCHA_TYPE'
-  ]
-  const envWithPrefix = Object.keys(env)
-    .filter(key => allowedPrefixes.some(prefix => key.startsWith(prefix)))
-    .filter(key => !excludeKeys.includes(key))
-    .reduce((acc, key) => {
-      acc[`import.meta.env.${key}`] = JSON.stringify(env[key])
-      return acc
-    }, {})
-  
+  const publicEnv = {
+    AI_AGENT_API_URL: env.AI_AGENT_API_URL || env.AI_API_URL,
+    AI_MAX_HISTORY_TURNS: env.AI_MAX_HISTORY_TURNS,
+    AI_WELCOME_MESSAGE: env.AI_WELCOME_MESSAGE,
+    ...resolveCaptchaBuildEnv(env)
+  }
+
   return {
     server: {
       host: '0.0.0.0',
       allowedHosts: true
     },
-    // 定义全局常量，将环境变量暴露给客户端
-    define: envWithPrefix,
+    define: Object.fromEntries(Object.entries(publicEnv)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [`import.meta.env.${key}`, JSON.stringify(value)])),
     plugins: [
       viteStaticCopy({
         targets: [
