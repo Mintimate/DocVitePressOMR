@@ -1,5 +1,5 @@
 <template>
-  <div class="ai-chat-container">
+  <div class="ai-chat-container" ref="chatContainerRef">
     <!-- AI按钮 -->
     <button class="ai-chat-button" @click="lazyToggleChat" :class="{ 'active': isOpen }" title="AI Assistant">
       <svg t="1754120888533" class="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg"
@@ -52,40 +52,22 @@
 
               <!-- 回答内容区域 -->
               <div class="answer-section">
-                <div class="message-text" v-html="message.html"></div>
+                <div v-if="message.type === 'user'" class="message-text" style="white-space: pre-wrap">{{ message.text }}</div>
+                <div v-else-if="message.html" class="message-text" v-html="message.html"></div>
+                <div
+                  v-else-if="isLoading && index === messages.length - 1 && !message.thinkContent"
+                  class="typing-indicator"
+                  role="status"
+                  aria-label="正在连接 Oh My Rime Agent"
+                >
+                  <span></span>
+                  <span></span>
+                  <span></span>
+                </div>
+                <div v-if="message.error" class="message-text" role="status">{{ message.error }}</div>
               </div>
 
               <div class="message-time">{{ formatTime(message.timestamp) }}</div>
-            </div>
-          </div>
-
-          <!-- 工具调用状态展示 -->
-          <div v-if="toolCallStatus" class="message ai">
-            <div class="message-content">
-              <div class="tool-call-status">
-                <div class="tool-call-step" v-for="(step, idx) in toolCallSteps" :key="idx" :class="{ 'completed': step.completed, 'active': step.active }">
-                  <svg v-if="step.completed" class="tool-step-icon completed" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                  </svg>
-                  <svg v-else-if="step.active" class="tool-step-icon active spinning" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
-                  </svg>
-                  <svg v-else class="tool-step-icon pending" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                    <circle cx="12" cy="12" r="4" opacity="0.3"/>
-                  </svg>
-                  <span class="tool-step-text">{{ step.text }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="isLoading && !toolCallStatus" class="message ai">
-            <div class="message-content">
-              <div class="typing-indicator">
-                <span></span>
-                <span></span>
-                <span></span>
-              </div>
             </div>
           </div>
         </div>
@@ -102,8 +84,11 @@
             @success="handleCaptchaSuccess"
             @cancel="handleCaptchaCancel"
             @error="handleCaptchaError"
-            @hide="handleCaptchaHide"
           />
+          <div v-if="isMessageTooLong" class="message-text" role="status">
+            问题不能超过 {{ MAX_AGENT_MESSAGE_CHARS }} 字符，请缩短后发送。
+          </div>
+          <div v-else-if="captchaError" class="message-text" role="status">{{ captchaError }}</div>
 
           <div class="input-container">
             <textarea 
@@ -114,7 +99,18 @@
               ref="textareaRef"
               :disabled="captchaState.isVerifying">
             </textarea>
-            <button id="rag-send" @click="sendMessage" :disabled="!inputMessage.trim() || isLoading || captchaState.isVerifying" class="send-button">
+            <button v-if="isLoading" type="button" @click="stopGeneration" class="send-button" aria-label="停止生成">
+              停止
+            </button>
+            <button
+              v-else
+              id="rag-send"
+              type="button"
+              @click="sendMessage"
+              :disabled="!inputMessage.trim() || isMessageTooLong || captchaState.isVerifying"
+              class="send-button"
+              aria-label="发送消息"
+            >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
               </svg>
@@ -129,16 +125,16 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import qCloudCaptcha from '../captcha/qCloudCaptcha.vue'
 import { useCaptcha } from './composables/useCaptcha'
-import { useAgentChat } from './composables/useAgentChat'
-import { useChat } from './composables/useChat'
+import { AgentChatError, useAgentChat } from './composables/useAgentChat'
+import { MAX_AGENT_MESSAGE_CHARS, useChat } from './composables/useChat'
 import { useMarkdown } from './composables/useMarkdown'
 
 /**
   AI聊天组件
   作者: Mintimate
   创建时间: 2025-08-02
-  更新时间: 2025-09-11
-  描述: 基于RAG知识库的AI聊天助手组件，支持流式响应和思考过程展示，支持使用独立的验证码组件
+  更新时间: 2026-11-27
+  描述: 基于 Oh My Rime Agent 的文档 AI 助手组件，支持流式响应、思考轨迹与验证码校验
 */
 
 // Props
@@ -174,12 +170,10 @@ const {
   captchaState,
   clearCaptchaFields,
   onCaptchaSuccess,
-  onCaptchaCancel,
-  onCaptchaError,
-  onCaptchaHide,
   triggerCaptcha,
   resetCaptchaVerifying
 } = useCaptcha()
+const captchaError = ref('')
 
 const {
   isOpen,
@@ -189,14 +183,14 @@ const {
   messagesContainer,
   textareaRef,
   pendingMessage,
-  getRecentChatHistory,
+  getAgentContext,
   scrollToBottom,
   smartScrollToBottom,
   toggleThink,
   addWelcomeMessage,
   addUserMessage,
   addAiMessagePlaceholder,
-  addAssistantHistory,
+  addCompletedTurn,
   trimHistory,
   toggleChat,
   closeChat,
@@ -205,14 +199,13 @@ const {
   formatTime
 } = useChat(convertToHtml)
 
-const {
-  agentStatus: toolCallStatus,
-  agentSteps: toolCallSteps,
-  sendAgentMessage,
-  resetAgentState
-} = useAgentChat(convertToHtml, smartScrollToBottom)
+const { sendAgentMessage } = useAgentChat(convertToHtml, smartScrollToBottom)
+let activeRequest
+
+const isMessageTooLong = computed(() => inputMessage.value.trim().length > MAX_AGENT_MESSAGE_CHARS)
 
 // ==================== 窗口拖拽调整大小 ====================
+const chatContainerRef = ref(null)
 const chatWindowRef = ref(null)
 const windowWidth = ref(null)
 const windowHeight = ref(null)
@@ -234,7 +227,7 @@ const startResize = (e) => {
   isResizing = true
   startX = e.clientX
   startY = e.clientY
-  
+
   if (chatWindowRef.value) {
     const rect = chatWindowRef.value.getBoundingClientRect()
     startWidth = rect.width
@@ -243,7 +236,7 @@ const startResize = (e) => {
     startWidth = windowWidth.value || 620
     startHeight = windowHeight.value || 600
   }
-  
+
   document.addEventListener('mousemove', handleResize)
   document.addEventListener('mouseup', stopResize)
   document.body.style.userSelect = 'none'
@@ -251,19 +244,19 @@ const startResize = (e) => {
 
 const handleResize = (e) => {
   if (!isResizing) return
-  
+
   // 向左拖拽宽度增加，向下拖拽高度增加
   const deltaX = startX - e.clientX
   const deltaY = e.clientY - startY
-  
+
   // 限制最小尺寸
   const newWidth = Math.max(320, startWidth + deltaX)
   const newHeight = Math.max(400, startHeight + deltaY)
-  
+
   // 限制最大尺寸（不超过屏幕）
   const maxWidth = typeof window !== 'undefined' ? window.innerWidth - 40 : 1920
   const maxHeight = typeof window !== 'undefined' ? window.innerHeight - 100 : 1080
-  
+
   windowWidth.value = Math.min(newWidth, maxWidth)
   windowHeight.value = Math.min(newHeight, maxHeight)
 }
@@ -279,32 +272,39 @@ const stopResize = () => {
 
 // 验证码事件桥接
 const handleCaptchaSuccess = (data) => {
+  if (!captchaState.value.isVerifying) return
+  resetCaptchaVerifying()
   onCaptchaSuccess(data, proceedWithMessage)
 }
 const handleCaptchaCancel = () => {
-  onCaptchaCancel(pendingMessage)
+  if (!captchaState.value.isVerifying) return
+  inputMessage.value = pendingMessage.value
+  pendingMessage.value = ''
+  resetCaptchaVerifying()
+  clearCaptchaFields()
 }
-const handleCaptchaError = (error) => {
-  onCaptchaError(error, pendingMessage)
-}
-const handleCaptchaHide = () => {
-  onCaptchaHide()
+const handleCaptchaError = () => {
+  if (!captchaState.value.isVerifying) return
+  handleCaptchaCancel()
+  captchaError.value = '验证码未能完成，请重试。'
 }
 
 // 关闭聊天窗口（含验证码清理）
 const handleCloseChat = () => {
-  if (captchaState.value.isVerifying) {
-    captchaState.value.ticket = ''
-    captchaState.value.randstr = ''
-    clearCaptchaFields()
-    pendingMessage.value = ''
-  }
+  handleCaptchaCancel()
   closeChat()
 }
 
-const originalToggleChat = toggleChat
 const lazyToggleChat = () => {
-  originalToggleChat()
+  if (isOpen.value) {
+    handleCloseChat()
+  } else {
+    toggleChat()
+  }
+}
+
+const stopGeneration = () => {
+  activeRequest?.abort()
 }
 
 // 键盘事件桥接
@@ -312,22 +312,28 @@ const onKeydown = (event) => {
   handleKeydown(event, sendMessage)
 }
 
-// 点击窗口外部关闭聊天窗口
+// 点击窗口外部关闭聊天窗口（使用 pointerdown + composedPath，避免点击后被 v-if 卸载的按钮误判为外部点击）
 const handleClickOutside = (event) => {
-  if (captchaState.value.isVerifying) {
+  if (captchaState.value.isVerifying || !isOpen.value) {
     return
   }
-  if (isOpen.value && !event.target.closest('.ai-chat-container')) {
-    handleCloseChat()
+  const container = chatContainerRef.value
+  if (!container) return
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+  if (path.includes(container) || (event.target instanceof Node && container.contains(event.target))) {
+    return
   }
+  handleCloseChat()
 }
 
 // ==================== 核心发送逻辑 ====================
 
 const sendMessage = async () => {
-  if (!inputMessage.value.trim() || isLoading.value || captchaState.value.isVerifying) return
+  const message = inputMessage.value.trim()
+  if (!message || isMessageTooLong.value || isLoading.value || captchaState.value.isVerifying) return
 
-  pendingMessage.value = inputMessage.value.trim()
+  captchaError.value = ''
+  pendingMessage.value = message
   inputMessage.value = ''
 
   if (props.enableCaptcha) {
@@ -348,6 +354,8 @@ const proceedWithMessage = async () => {
   addUserMessage(userMessage)
 
   isLoading.value = true
+  const request = new AbortController()
+  activeRequest = request
 
   // 添加 AI 消息占位符
   const aiMessageIndex = addAiMessagePlaceholder()
@@ -356,8 +364,6 @@ const proceedWithMessage = async () => {
   nextTick(() => { scrollToBottom() })
 
   try {
-    const recentHistory = getRecentChatHistory(props.maxHistoryTurns)
-
     // 构建验证码数据（仅在启用验证码时传递）
     const captchaData = props.enableCaptcha ? {
       ticket: captchaState.value.ticket,
@@ -374,10 +380,11 @@ const proceedWithMessage = async () => {
     await sendAgentMessage({
       apiUrl: props.apiUrl,
       message: userMessage,
-      context: buildAgentContext(recentHistory),
+      context: getAgentContext(props.maxHistoryTurns, window.location.href),
       aiMessageIndex,
       messages,
-      addAssistantHistory,
+      onComplete: answer => addCompletedTurn(userMessage, answer),
+      signal: request.signal,
       captchaData
     })
 
@@ -385,14 +392,22 @@ const proceedWithMessage = async () => {
     trimHistory(props.maxHistoryTurns)
 
   } catch (error) {
-    console.error('AI请求失败:', error)
-    resetAgentState()
-    const errorMessage = '抱歉，连接AI服务失败。请检查网络连接或稍后再试。'
-    messages.value[aiMessageIndex].text = errorMessage
-    messages.value[aiMessageIndex].html = convertToHtml(errorMessage)
+    const reply = messages.value[aiMessageIndex]
+    if (request.signal.aborted) {
+      reply.error = '已停止生成。'
+    } else if (reply.text) {
+      reply.error = '回复未完成，请重试。'
+    } else {
+      reply.error = error instanceof AgentChatError
+        ? error.message
+        : '连接 AI 服务失败，请稍后重试。'
+    }
+    if (['captcha_required', 'captcha_unavailable'].includes(error?.code) && !inputMessage.value) {
+      inputMessage.value = userMessage
+    }
   } finally {
+    activeRequest = undefined
     isLoading.value = false
-    resetAgentState()
     resetCaptchaVerifying()
     // 每次交互结束后清除验证码字段，确保下次提问时重新触发验证码验证
     clearCaptchaFields()
@@ -402,32 +417,18 @@ const proceedWithMessage = async () => {
   }
 }
 
-const buildAgentContext = (recentHistory) => {
-  const lines = ['User is asking from the Oh My Rime documentation website.']
-  if (typeof window !== 'undefined') {
-    lines.push(`Current page: ${window.location.href}`)
-  }
-
-  const previousTurns = recentHistory
-    .slice(0, -1)
-    .map(item => `${item.role}: ${item.content}`)
-    .join('\n')
-  if (previousTurns) {
-    lines.push('', 'Recent local chat history:', previousTurns)
-  }
-
-  return lines.join('\n')
-}
-
 // ==================== 生命周期 ====================
 
 onMounted(() => {
-  document.addEventListener('click', handleClickOutside)
+  document.addEventListener('pointerdown', handleClickOutside)
   addWelcomeMessage(props.welcomeMessage)
 })
 
 onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside)
+  activeRequest?.abort()
+  document.removeEventListener('pointerdown', handleClickOutside)
+  document.removeEventListener('mousemove', handleResize)
+  document.removeEventListener('mouseup', stopResize)
   cleanup()
 })
 </script>

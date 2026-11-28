@@ -72,8 +72,6 @@ const emit = defineEmits(['success', 'cancel', 'error', 'show', 'hide'])
 // 响应式状态
 const isVisible = ref(false)
 const captchaInstance = ref(null)
-const captchaTicket = ref('')
-const captchaRandstr = ref('')
 const isExecuting = ref(false)
 const progress = ref(0)
 const showProgress = ref(false)
@@ -85,6 +83,9 @@ const verificationSteps = ref([
   '判断是否需要二次验证'
 ])
 const currentStepIndex = ref(0)
+let attempt = 0
+let stepInterval
+let initializeTimeout
 
 // 计算属性
 const currentStatusText = computed(() => {
@@ -102,11 +103,7 @@ const captchaCallback = (res) => {
     isExecuting.value = false
   }
   
-  if (res.ret === 0) {
-    // 验证成功，存储票据信息
-    captchaTicket.value = res.ticket
-    captchaRandstr.value = res.randstr
-    
+  if (res.ret === 0 && !res.errorCode && res.ticket && res.randstr) {
     emit('success', {
       ticket: res.ticket,
       randstr: res.randstr
@@ -139,42 +136,15 @@ const waitForDOMReady = async (element, maxAttempts = 10) => {
 
 // 验证码加载错误处理函数
 const captchaLoadErrorCallback = () => {
-  console.warn('验证码JS加载失败，生成容灾票据')
-
-  // 生成容灾票据
-  const ticket = 'terror_1001_' + props.appId + '_' + Math.floor(new Date().getTime() / 1000)
-  const randstr = '@' + Math.random().toString(36).substr(2)
-
-  captchaCallback({
-    ret: 0,
-    randstr: randstr,
-    ticket: ticket,
-    errorCode: 1001,
-    errorMessage: 'jsload_error'
-  })
+  emit('error', new Error('验证码服务加载失败'))
+  hideCaptcha()
 }
 
 // 显示验证码
 const showCaptcha = async () => {
-  if (!props.enabled) {
-    // 如果未启用验证码，直接触发成功回调
-    emit('success', {
-      ticket: 'disabled_' + Date.now(),
-      randstr: 'disabled'
-    })
-    return
-  }
-  
-  // 检查是否在客户端环境
-  if (typeof window === 'undefined') {
-    console.warn('服务端环境，跳过验证码验证')
-    emit('success', {
-      ticket: 'ssr_' + Date.now(),
-      randstr: 'ssr'
-    })
-    return
-  }
-  
+  if (!props.enabled || typeof window === 'undefined') return
+  const currentAttempt = ++attempt
+
   try {
     isVisible.value = true
     isExecuting.value = true
@@ -188,7 +158,7 @@ const showCaptcha = async () => {
       progressText.value = verificationSteps.value[0]
       
       // 每250ms切换到下一个步骤，总共1秒完成所有步骤
-      const stepInterval = setInterval(() => {
+      stepInterval = setInterval(() => {
         currentStepIndex.value++
         if (currentStepIndex.value < verificationSteps.value.length) {
           progressText.value = verificationSteps.value[currentStepIndex.value]
@@ -197,17 +167,14 @@ const showCaptcha = async () => {
           clearInterval(stepInterval)
           progress.value = 100
           // 动画完成后，开始初始化验证码
-          setTimeout(() => {
-            initializeCaptcha()
+          initializeTimeout = setTimeout(() => {
+            initializeCaptcha(currentAttempt)
           }, 200)
         }
       }, 250)
-      
-      // 存储定时器引用以便清理
-      window._qcloudProgressInterval = stepInterval
     } else {
       // 不显示动画，直接初始化验证码
-      initializeCaptcha()
+      initializeCaptcha(currentAttempt)
     }
     
   } catch (error) {
@@ -217,10 +184,11 @@ const showCaptcha = async () => {
 }
 
 // 初始化验证码实例
-const initializeCaptcha = async () => {
+const initializeCaptcha = async (currentAttempt) => {
   try {
     // 等待DOM更新完成
     await nextTick()
+    if (currentAttempt !== attempt) return
     
     // 检查验证码容器是否存在
     const captchaContainer = document.getElementById(props.containerId)
@@ -244,11 +212,13 @@ const initializeCaptcha = async () => {
           await import('./captcha/TCaptchaGlobal.js')
         }
       } catch (importError) {
+        if (currentAttempt !== attempt) return
         console.error('验证码脚本加载失败:', importError)
         captchaLoadErrorCallback()
         return
       }
     }
+    if (currentAttempt !== attempt) return
     
     // 检查 TencentCaptcha 是否可用
     if (typeof window.TencentCaptcha === 'undefined') {
@@ -259,6 +229,7 @@ const initializeCaptcha = async () => {
     
     // 等待DOM完全稳定并确保容器可用
     await waitForDOMReady(captchaContainer)
+    if (currentAttempt !== attempt) return
     
     // 隐藏进度条，准备显示验证码
     if (props.animation) {
@@ -266,7 +237,9 @@ const initializeCaptcha = async () => {
     }
     
     // 创建验证码实例
-    captchaInstance.value = new window.TencentCaptcha(captchaContainer, props.appId, captchaCallback, {
+    captchaInstance.value = new window.TencentCaptcha(captchaContainer, props.appId, (res) => {
+      if (currentAttempt === attempt) captchaCallback(res)
+    }, {
         type: props.embedMode ? 'embed' : 'popup',
         userLanguage: "zh-cn",
         loading: props.embedMode
@@ -276,6 +249,7 @@ const initializeCaptcha = async () => {
     captchaInstance.value.show()
     
   } catch (error) {
+    if (currentAttempt !== attempt) return
     console.error('验证码实例创建失败:', error)
     captchaLoadErrorCallback()
   }
@@ -283,6 +257,7 @@ const initializeCaptcha = async () => {
 
 // 隐藏验证码
 const hideCaptcha = () => {
+  attempt++
   isVisible.value = false
   isExecuting.value = false
   showProgress.value = false
@@ -290,10 +265,9 @@ const hideCaptcha = () => {
   emit('hide')
   
   // 清理进度定时器
-  if (window._qcloudProgressInterval) {
-    clearInterval(window._qcloudProgressInterval)
-    window._qcloudProgressInterval = null
-  }
+  clearInterval(stepInterval)
+  clearTimeout(initializeTimeout)
+  if (typeof document === 'undefined') return
   
   // 清理验证码容器
   const captchaContainer = document.getElementById(props.containerId)
