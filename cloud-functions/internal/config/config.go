@@ -15,8 +15,9 @@
 //	CAPTCHA_TYPE          — 验证码类型: cloudflare / tencent / geetest / google_v2 / google_v3
 //	CAPTCHA_APP_ID        — 腾讯云验证码应用 ID
 //	CAPTCHA_APP_SECRET_KEY — 腾讯云验证码应用密钥，仅服务端使用
-//	TENCENTCLOUD_SECRET_ID  — 有验证码票据核验权限的腾讯云 API SecretId
-//	TENCENTCLOUD_SECRET_KEY — 对应的腾讯云 API SecretKey
+//	CAPTCHA_TENCENT_SECRET_ID  — 有验证码票据核验权限的腾讯云 API SecretId
+//	CAPTCHA_TENCENT_SECRET_KEY — 对应的腾讯云 API SecretKey
+//	CAPTCHA_TENCENT_ENDPOINT   — 腾讯云验证码 API 域名，国际站使用 captcha.intl.tencentcloudapi.com
 //	CLOUDFLARE_SECRET_KEY — Cloudflare Turnstile 服务端密钥
 //	CLOUDFLARE_URL        — Cloudflare Turnstile 验证接口 URL
 package config
@@ -56,6 +57,7 @@ type Config struct {
 	TencentSecretKey         string
 	TencentCaptchaAppID      string
 	TencentAppSecretKey      string
+	TencentCaptchaEndpoint   string
 	GeetestID                string
 	GeetestKey               string
 	GeetestURL               string
@@ -100,9 +102,12 @@ func Load() Config {
 	if v := strings.TrimSpace(os.Getenv("CAPTCHA_ENABLED")); v != "" {
 		captchaEnabled = strings.EqualFold(v, "true") || v == "1"
 	}
-	captchaAppID := strings.TrimSpace(os.Getenv("CAPTCHA_APP_ID"))
-	if captchaAppID == "" {
-		captchaAppID = strings.TrimSpace(os.Getenv("AI_CAPTCHA_APP_ID"))
+	captchaAppID := envWithFallback("CAPTCHA_APP_ID", "AI_CAPTCHA_APP_ID")
+	tencentSecretID := strings.TrimSpace(os.Getenv("CAPTCHA_TENCENT_SECRET_ID"))
+	tencentSecretKey := strings.TrimSpace(os.Getenv("CAPTCHA_TENCENT_SECRET_KEY"))
+	if tencentSecretID == "" && tencentSecretKey == "" {
+		tencentSecretID = strings.TrimSpace(os.Getenv("TENCENTCLOUD_SECRET_ID"))
+		tencentSecretKey = strings.TrimSpace(os.Getenv("TENCENTCLOUD_SECRET_KEY"))
 	}
 
 	// MCP 专用 AI 基础 URL
@@ -125,10 +130,11 @@ func Load() Config {
 		CaptchaType:              captchaType,
 		CloudflareSecretKey:      os.Getenv("CLOUDFLARE_SECRET_KEY"),
 		CloudflareURL:            cfURL,
-		TencentSecretID:          os.Getenv("TENCENTCLOUD_SECRET_ID"),
-		TencentSecretKey:         os.Getenv("TENCENTCLOUD_SECRET_KEY"),
+		TencentSecretID:          tencentSecretID,
+		TencentSecretKey:         tencentSecretKey,
 		TencentCaptchaAppID:      captchaAppID,
 		TencentAppSecretKey:      os.Getenv("CAPTCHA_APP_SECRET_KEY"),
+		TencentCaptchaEndpoint:   envWithFallback("CAPTCHA_TENCENT_ENDPOINT", "TENCENTCLOUD_CAPTCHA_ENDPOINT"),
 		GeetestID:                os.Getenv("GEETEST_ID"),
 		GeetestKey:               os.Getenv("GEETEST_KEY"),
 		GeetestURL:               gtURL,
@@ -136,6 +142,13 @@ func Load() Config {
 		GoogleRecaptchaURL:       grURL,
 		GoogleMinScore:           os.Getenv("GOOGLE_MIN_SCORE"),
 	}
+}
+
+func envWithFallback(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return strings.TrimSpace(os.Getenv(fallback))
 }
 
 func agentBaseURL() string {

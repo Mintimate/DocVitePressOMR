@@ -21,6 +21,9 @@ test('supports legacy frontend config and only publishes the public CAPTCHA fiel
     AI_ENABLE_CAPTCHA: 'true',
     AI_CAPTCHA_APP_ID: '12345',
     CAPTCHA_APP_SECRET_KEY: 'app-secret',
+    CAPTCHA_TENCENT_SECRET_ID: 'runtime-api-id',
+    CAPTCHA_TENCENT_SECRET_KEY: 'runtime-api-secret',
+    CAPTCHA_TENCENT_ENDPOINT: 'captcha.intl.tencentcloudapi.com',
     TENCENTCLOUD_SECRET_ID: 'api-id',
     TENCENTCLOUD_SECRET_KEY: 'api-secret',
   }
