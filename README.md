@@ -54,7 +54,7 @@ EdgeOne CLI 会拉取控制台配置到 `.env`，构建子进程也不会继承 
 
 启用腾讯云验证码时，参考 `.env.example` 配置 Go 云函数运行环境。流水线将 CNB 中提供的 `CAPTCHA_ENABLED` 和 `CAPTCHA_APP_ID` 写入前端构建配置，两项值应与 Go 运行环境一致。应用密钥及腾讯云 API 密钥仅用于 Go 运行环境。使用 `start-local.sh` 时，验证码配置从 `.env` 或 shell 环境读取。
 
-使用腾讯云国际站的验证码应用时，在 EdgeOne 项目环境中设置 `TENCENTCLOUD_CAPTCHA_ENDPOINT=captcha.intl.tencentcloudapi.com`。`CAPTCHA_APP_SECRET_KEY` 来自验证码应用，`TENCENTCLOUD_SECRET_ID` 和 `TENCENTCLOUD_SECRET_KEY` 来自有 `captcha:DescribeCaptchaResult` 权限的国际站账号。中国站使用默认域名 `captcha.tencentcloudapi.com`。修改 EdgeOne 环境变量后需重新部署。[国际站验票文档](https://www.tencentcloud.com/zh/document/api/1159/50367)
+使用腾讯云国际站的验证码应用时，在 EdgeOne 项目环境中设置 `CAPTCHA_TENCENT_ENDPOINT=captcha.intl.tencentcloudapi.com`。`CAPTCHA_APP_SECRET_KEY` 来自验证码应用，`CAPTCHA_TENCENT_SECRET_ID` 和 `CAPTCHA_TENCENT_SECRET_KEY` 来自有 `captcha:DescribeCaptchaResult` 权限的国际站账号。中国站使用默认域名 `captcha.tencentcloudapi.com`。修改 EdgeOne 环境变量后需重新部署。[国际站验票文档](https://www.tencentcloud.com/zh/document/api/1159/50367)
 
 ## 特别感谢
 

@@ -39,9 +39,30 @@ func TestLoadTencentCaptchaAppID(t *testing.T) {
 	}
 }
 
-func TestLoadTencentCaptchaEndpoint(t *testing.T) {
-	t.Setenv("TENCENTCLOUD_CAPTCHA_ENDPOINT", " captcha.intl.tencentcloudapi.com ")
-	if got := Load().TencentCaptchaEndpoint; got != "captcha.intl.tencentcloudapi.com" {
-		t.Errorf("TencentCaptchaEndpoint = %q, want international endpoint", got)
+func TestLoadTencentCaptchaRuntimeConfig(t *testing.T) {
+	t.Setenv("TENCENTCLOUD_SECRET_ID", "legacy-id")
+	t.Setenv("TENCENTCLOUD_SECRET_KEY", "legacy-key")
+	t.Setenv("TENCENTCLOUD_CAPTCHA_ENDPOINT", "captcha.tencentcloudapi.com")
+	t.Setenv("CAPTCHA_TENCENT_SECRET_ID", "")
+	t.Setenv("CAPTCHA_TENCENT_SECRET_KEY", "")
+	t.Setenv("CAPTCHA_TENCENT_ENDPOINT", "")
+	legacy := Load()
+	if legacy.TencentSecretID != "legacy-id" || legacy.TencentSecretKey != "legacy-key" ||
+		legacy.TencentCaptchaEndpoint != "captcha.tencentcloudapi.com" {
+		t.Fatal("legacy Tencent CAPTCHA configuration was not loaded")
+	}
+
+	t.Setenv("CAPTCHA_TENCENT_SECRET_ID", " runtime-id ")
+	partial := Load()
+	if partial.TencentSecretID != "runtime-id" || partial.TencentSecretKey != "" {
+		t.Fatal("an incomplete runtime key pair must not be mixed with legacy credentials")
+	}
+
+	t.Setenv("CAPTCHA_TENCENT_SECRET_KEY", " runtime-key ")
+	t.Setenv("CAPTCHA_TENCENT_ENDPOINT", " captcha.intl.tencentcloudapi.com ")
+	configured := Load()
+	if configured.TencentSecretID != "runtime-id" || configured.TencentSecretKey != "runtime-key" ||
+		configured.TencentCaptchaEndpoint != "captcha.intl.tencentcloudapi.com" {
+		t.Fatal("EdgeOne Tencent CAPTCHA configuration was not loaded")
 	}
 }
