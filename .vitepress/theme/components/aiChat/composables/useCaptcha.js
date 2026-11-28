@@ -47,7 +47,6 @@ export function useCaptcha() {
    * @param {Function} onSuccess - 验证成功后的回调（如继续发送消息）
    */
   const onCaptchaSuccess = (data, onSuccess) => {
-    console.log(data)
     // 根据验证码类型存储不同的数据
     if (data.ticket && data.randstr) {
       // 腾讯云验证码
@@ -80,34 +79,6 @@ export function useCaptcha() {
 
     // 验证成功后回调
     if (onSuccess) onSuccess()
-  }
-
-  /**
-   * 验证码取消回调
-   * @param {import('vue').Ref<string>} pendingMessage - 待发送消息的 ref
-   */
-  const onCaptchaCancel = (pendingMessage) => {
-    if (pendingMessage) pendingMessage.value = ''
-    clearCaptchaFields()
-    console.log('用户取消了验证码验证')
-  }
-
-  /**
-   * 验证码错误回调
-   * @param {*} error - 错误信息
-   * @param {import('vue').Ref<string>} pendingMessage - 待发送消息的 ref
-   */
-  const onCaptchaError = (error, pendingMessage) => {
-    if (pendingMessage) pendingMessage.value = ''
-    clearCaptchaFields()
-    console.error('验证码验证失败:', error)
-  }
-
-  /**
-   * 验证码隐藏回调
-   */
-  const onCaptchaHide = () => {
-    console.log('验证码组件已隐藏')
   }
 
   /**
@@ -148,9 +119,6 @@ export function useCaptcha() {
     captchaState,
     clearCaptchaFields,
     onCaptchaSuccess,
-    onCaptchaCancel,
-    onCaptchaError,
-    onCaptchaHide,
     triggerCaptcha,
     resetCaptchaVerifying
   }

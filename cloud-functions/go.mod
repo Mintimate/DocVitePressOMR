@@ -5,6 +5,8 @@ go 1.22
 require (
 	github.com/gin-gonic/gin v1.10.0
 	github.com/sashabaranov/go-openai v1.41.1
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/captcha v1.3.214
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.3.214
 )
 
 require (

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"regexp"
 	"strings"
@@ -34,6 +35,10 @@ type agentSSEEvent struct {
 
 var agentConversationIDPattern = regexp.MustCompile(`^[0-9A-Za-z_.-]{6,36}$`)
 
+const maxAgentSSEFrameSize = 1024 * 1024
+
+var errAgentStreamInterrupted = errors.New("Agent 响应在完成前中断，请重试。")
+
 func AgentChat(cfg config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		req, ok := bindAgentChatRequest(c)
@@ -49,9 +54,11 @@ func AgentChat(cfg config.Config) gin.HandlerFunc {
 		defer resp.Body.Close()
 
 		c.Header("X-Agent-Conversation-Id", conversationID)
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			c.JSON(http.StatusBadGateway, chatResponse{Success: false, Message: string(body)})
+		if writeAgentRejection(c, resp.StatusCode) {
+			return
+		}
+		if err := validateAgentSSE(resp); err != nil {
+			c.JSON(http.StatusBadGateway, chatResponse{Success: false, Message: err.Error()})
 			return
 		}
 
@@ -71,31 +78,42 @@ func AgentStreamChat(cfg config.Config) gin.HandlerFunc {
 			return
 		}
 
+		resp, conversationID, err := createAgentRequest(c.Request.Context(), cfg, req)
+		c.Header("X-Agent-Conversation-Id", conversationID)
+		if resp != nil {
+			defer resp.Body.Close()
+			if writeAgentRejection(c, resp.StatusCode) {
+				return
+			}
+		}
+
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
 		c.Header("Connection", "keep-alive")
 		c.Header("X-Accel-Buffering", "no")
-
-		resp, conversationID, err := createAgentRequest(c.Request.Context(), cfg, req)
-		c.Header("X-Agent-Conversation-Id", conversationID)
 		if err != nil {
-			writeAgentSSE(c, agentSSEEvent{Type: "error_message", Content: err.Error()})
+			if c.Request.Context().Err() == nil {
+				writeAgentSSEError(c, "暂时无法连接 Agent 服务，请稍后重试。")
+			}
 			return
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			writeAgentSSE(c, agentSSEEvent{
-				Type:    "error_message",
-				Content: fmt.Sprintf("Agent service returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
-			})
+		if err := validateAgentSSE(resp); err != nil {
+			writeAgentSSEError(c, err.Error())
 			return
 		}
 
-		if err := copyAgentStream(c, resp.Body); err != nil && c.Request.Context().Err() == nil {
-			writeAgentSSE(c, agentSSEEvent{Type: "error_message", Content: err.Error()})
-			return
+		err = readAgentSSEFrames(resp.Body, func(frame, data string) (bool, error) {
+			if _, err := c.Writer.WriteString(frame); err != nil {
+				return false, err
+			}
+			c.Writer.Flush()
+			var event struct {
+				Type string `json:"type"`
+			}
+			return data != "" && json.Unmarshal([]byte(data), &event) == nil && event.Type == "error_message", nil
+		})
+		if errors.Is(err, errAgentStreamInterrupted) && c.Request.Context().Err() == nil {
+			writeAgentSSEError(c, errAgentStreamInterrupted.Error())
 		}
 	}
 }
@@ -139,54 +157,125 @@ func createAgentRequest(ctx context.Context, cfg config.Config, req agentChatReq
 	return resp, conversationID, nil
 }
 
-func collectAgentAnswer(reader io.Reader) (string, error) {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+func writeAgentRejection(c *gin.Context, status int) bool {
+	var message string
+	switch status {
+	case http.StatusRequestEntityTooLarge:
+		message = "请求内容过长，请缩短问题后重试。"
+	case http.StatusTooManyRequests:
+		message = "AI 服务繁忙，请稍后重试。"
+	default:
+		return false
+	}
+	c.JSON(status, chatResponse{Success: false, Message: message})
+	return true
+}
 
+func validateAgentSSE(resp *http.Response) error {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Agent 服务返回 HTTP %d，请稍后重试。", resp.StatusCode)
+	}
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != "text/event-stream" {
+		return errors.New("Agent 服务未返回有效的流式响应，请稍后重试。")
+	}
+	return nil
+}
+
+func collectAgentAnswer(reader io.Reader) (string, error) {
 	var answer strings.Builder
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	err := readAgentSSEFrames(reader, func(_, data string) (bool, error) {
 		if data == "" || data == "[DONE]" {
-			continue
+			return false, nil
 		}
 
 		var event agentSSEEvent
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			continue
+			return false, errors.New("Agent 服务返回了无效的流式数据，请重试。")
 		}
 		switch event.Type {
 		case "ai_response":
 			answer.WriteString(event.Content)
 		case "error_message":
-			return "", errors.New(event.Content)
+			return false, errors.New(event.Content)
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		return "", err
 	}
-	return answer.String(), nil
+	text := answer.String()
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("Agent 服务没有生成回答，请稍后重试。")
+	}
+	return text, nil
 }
 
-func copyAgentStream(c *gin.Context, reader io.Reader) error {
-	buffer := make([]byte, 8192)
-	for {
-		n, err := reader.Read(buffer)
-		if n > 0 {
-			if _, writeErr := c.Writer.Write(buffer[:n]); writeErr != nil {
-				return writeErr
+// Forward only complete frames so an upstream read error cannot corrupt the
+// error frame written by the proxy. A stream is complete only after [DONE].
+func readAgentSSEFrames(reader io.Reader, consume func(frame, data string) (bool, error)) error {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, 8192), maxAgentSSEFrameSize)
+	scanner.Split(makeAgentSSELineSplitter())
+
+	var frame, data strings.Builder
+	firstLine := true
+	for scanner.Scan() {
+		line := scanner.Text()
+		if firstLine {
+			line = strings.TrimPrefix(line, "\uFEFF")
+			firstLine = false
+		}
+		if line == "" {
+			if frame.Len() == 0 {
+				continue
 			}
-			c.Writer.Flush()
+			frame.WriteByte('\n')
+			payload := strings.TrimSuffix(data.String(), "\n")
+			terminal, err := consume(frame.String(), payload)
+			if err != nil {
+				return err
+			}
+			if terminal || payload == "[DONE]" {
+				return nil
+			}
+			frame.Reset()
+			data.Reset()
+			continue
 		}
-		if err == io.EOF {
-			return nil
+
+		if frame.Len()+len(line)+2 > maxAgentSSEFrameSize {
+			return errAgentStreamInterrupted
 		}
-		if err != nil {
-			return err
+		frame.WriteString(line)
+		frame.WriteByte('\n')
+		if field, value, _ := strings.Cut(line, ":"); field == "data" {
+			data.WriteString(strings.TrimPrefix(value, " "))
+			data.WriteByte('\n')
 		}
+	}
+	return errAgentStreamInterrupted
+}
+
+// Count a CR immediately as a line ending, then swallow an optional LF, even
+// when it arrives in the next read. Never emit a line without its delimiter.
+func makeAgentSSELineSplitter() bufio.SplitFunc {
+	skipLF := false
+	return func(data []byte, _ bool) (int, []byte, error) {
+		start := 0
+		if skipLF && len(data) > 0 {
+			skipLF = false
+			if data[0] == '\n' {
+				start = 1
+			}
+		}
+		end := bytes.IndexAny(data[start:], "\r\n")
+		if end < 0 {
+			return start, nil, nil
+		}
+		end += start
+		skipLF = data[end] == '\r'
+		return end + 1, data[start:end], nil
 	}
 }
 
@@ -203,10 +292,8 @@ func normalizeAgentConversationID(value string) string {
 	return fmt.Sprintf("agent-%d", time.Now().UnixNano())
 }
 
-func writeAgentSSE(c *gin.Context, event agentSSEEvent) {
-	data, _ := json.Marshal(event)
-	_, _ = c.Writer.Write([]byte("data: "))
-	_, _ = c.Writer.Write(data)
-	_, _ = c.Writer.Write([]byte("\n\n"))
+func writeAgentSSEError(c *gin.Context, content string) {
+	data, _ := json.Marshal(agentSSEEvent{Type: "error_message", Content: content})
+	_, _ = c.Writer.WriteString("data: " + string(data) + "\n\n")
 	c.Writer.Flush()
 }
