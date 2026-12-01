@@ -1,4 +1,4 @@
-import { nextTick } from 'vue'
+import { resolveWebLink } from './useMarkdown.js'
 
 export class AgentChatError extends Error {
   constructor(message, code) {
@@ -28,17 +28,20 @@ export function useAgentChat(convertToHtml, smartScrollToBottom) {
       throw new AgentChatError('AI 服务暂时不可用，请稍后重试。')
     }
 
+    const reply = messages.value[aiMessageIndex]
+    const requestedId = conversationId
     const response = await fetch(apiUrl, {
       method: 'POST',
       signal,
       headers: {
+        Accept: 'text/event-stream',
         'Content-Type': 'application/json; charset=utf-8',
         ...buildCaptchaHeaders(captchaData)
       },
       body: JSON.stringify({
         message,
         context,
-        conversation_id: conversationId
+        conversation_id: requestedId
       })
     })
 
@@ -53,13 +56,12 @@ export function useAgentChat(convertToHtml, smartScrollToBottom) {
     }
 
     const returnedConversationId = response.headers.get('X-Agent-Conversation-Id')
-    if (returnedConversationId) {
+    if (returnedConversationId && conversationId === requestedId) {
       conversationId = returnedConversationId
     }
 
-    let accumulatedContent = ''
-    let traceAutoCollapsed = false
-    const traceItems = []
+    reply.steps = []
+    reply.traceStatus = 'running'
 
     const handleEventData = (data) => {
       let event
@@ -72,91 +74,57 @@ export function useAgentChat(convertToHtml, smartScrollToBottom) {
         throw new AgentChatError('AI 服务返回了无法读取的事件，请稍后重试。')
       }
 
+      const steps = reply.steps
+      const previous = steps.at(-1)
       switch (event.type) {
-        case 'thinking':
-          appendTrace(traceItems, {
-            type: 'thinking',
-            title: '分析',
-            detail: event.content || ''
-          })
-          updateMessageTrace(messages, aiMessageIndex, traceItems)
+        case 'thinking': {
+          const detail = truncateText(event.content, 280)
+          if (previous?.type === 'thinking' && previous.detail === detail) return
+          finishThinking(previous)
+          steps.push({ type: 'thinking', title: '分析问题', detail, status: 'active' })
           break
-
+        }
         case 'tool_call':
-          appendTrace(traceItems, {
-            type: 'tool',
-            status: 'active',
-            name: event.name,
-            title: formatToolName(event.name),
-            detail: '正在调用工具'
-          })
-          updateMessageTrace(messages, aiMessageIndex, traceItems)
-          break
-
         case 'tool_result':
-          completeToolTrace(traceItems, event.name, event.content)
-          updateMessageTrace(messages, aiMessageIndex, traceItems)
+          finishThinking(previous)
+          applyToolEvent(steps, event)
           break
-
         case 'ai_response':
-          ensureAnswerTrace(traceItems)
-          updateMessageTrace(messages, aiMessageIndex, traceItems, { preserveExpanded: true })
-          accumulatedContent += event.content || ''
-          updateMessageContent(messages, aiMessageIndex, accumulatedContent)
-          if (!traceAutoCollapsed && messages.value[aiMessageIndex].thinkContent) {
-            messages.value[aiMessageIndex].thinkExpanded = false
-            traceAutoCollapsed = true
-          }
+          if (typeof event.content !== 'string' || !event.content) return
+          finishThinking(previous)
+          if (!reply.text) steps.push({ type: 'answer', title: '生成回答', status: 'active' })
+          reply.text += event.content
+          reply.html = convertToHtml(reply.text)
           break
-
+        case 'usage': {
+          const usage = readUsage(event)
+          if (usage) reply.usage = usage
+          break
+        }
         case 'error_message':
           throw new AgentChatError('AI 服务暂时无法生成回答，请稍后重试。')
-
         default:
-          break
+          return
       }
+      smartScrollToBottom()
     }
 
     try {
       await readAgentEvents(response.body, handleEventData)
-      if (!accumulatedContent.trim()) {
+      if (!reply.text.trim()) {
         throw new AgentChatError('AI 服务没有生成回答，请稍后重试。')
       }
+      reply.traceStatus = 'done'
+      onComplete(reply.text)
     } catch (error) {
-      if (traceItems.length) {
-        finishActiveTraceItems(traceItems, 'interrupted')
-        updateMessageTrace(messages, aiMessageIndex, traceItems, { preserveExpanded: true, forceStatus: 'interrupted' })
-      }
+      reply.traceStatus = 'interrupted'
       throw error
+    } finally {
+      for (const step of reply.steps) {
+        if (step.status === 'active') step.status = reply.traceStatus
+      }
+      smartScrollToBottom()
     }
-
-    completeAnswerTrace(traceItems)
-    finishActiveTraceItems(traceItems, 'done')
-    updateMessageTrace(messages, aiMessageIndex, traceItems, { preserveExpanded: true, forceStatus: 'done' })
-    onComplete(accumulatedContent)
-  }
-
-  const updateMessageContent = (messages, index, content) => {
-    messages.value[index].text = content
-    messages.value[index].html = convertToHtml(content)
-    nextTick(() => {
-      smartScrollToBottom(true)
-    })
-  }
-
-  const updateMessageTrace = (messages, index, items, options = {}) => {
-    const message = messages.value[index]
-    const wasExpanded = message.thinkExpanded
-    const meta = summarizeTrace(items, options.forceStatus)
-    message.thinkContent = items.map(item => `${item.title}: ${item.detail || ''}`).join('\n')
-    message.thinkHtml = renderAgentTrace(items)
-    message.thinkStatus = meta.status
-    message.thinkSummary = meta.summary
-    message.thinkStepCount = items.length
-    message.thinkExpanded = options.preserveExpanded ? wasExpanded !== false : true
-    nextTick(() => {
-      smartScrollToBottom(true)
-    })
   }
 
   return {
@@ -242,157 +210,55 @@ function buildCaptchaHeaders(captchaData) {
   return headers
 }
 
-function appendTrace(items, item) {
-  const detail = truncateText(item.detail, item.type === 'thinking' ? 280 : 180)
-  const previous = items[items.length - 1]
-
-  if (item.type === 'thinking' && previous?.type === 'thinking' && previous.detail === detail) {
-    return
-  }
-
-  items.push({
-    ...item,
-    detail
-  })
+function finishThinking(step) {
+  if (step?.type === 'thinking' && step.status === 'active') step.status = 'done'
 }
 
-function completeToolTrace(items, name, content) {
-  const detail = content ? truncateText(content, 180) : '工具已返回结果'
-  const index = findLastIndex(items, item => item.type === 'tool' && item.name === name && item.status === 'active')
+function applyToolEvent(steps, event) {
+  const name = typeof event.name === 'string' ? event.name : ''
+  const callId = typeof event.call_id === 'string' ? event.call_id : ''
+  const isResult = event.type === 'tool_result'
+  // Some deployed Agents identify tools by name only.
+  const matching = isResult && steps.findLast(step => step.type === 'tool' &&
+    step.status === 'active' && (callId ? step.callId === callId : step.name === name))
+  const step = matching || { type: 'tool', name, callId, title: formatToolName(name) }
 
-  if (index >= 0) {
-    items[index] = {
-      ...items[index],
-      status: 'done',
-      detail
-    }
-    return
-  }
+  step.detail = truncateText(event.content, 180)
+  step.status = isResult ? (['empty', 'error'].includes(event.status) ? event.status : 'done') : 'active'
 
-  appendTrace(items, {
-    type: 'tool',
-    status: 'done',
-    name,
-    title: formatToolName(name),
-    detail
-  })
+  const queries = [event.query, ...(Array.isArray(event.queries) ? event.queries : [])]
+    .filter(query => typeof query === 'string' && query.trim())
+    .map(query => query.trim())
+  if (queries.length) step.queries = [...new Set(queries)]
+  if (Array.isArray(event.sources)) step.sources = normalizeSources(event.sources)
+  if (!matching) steps.push(step)
 }
 
-function ensureAnswerTrace(items) {
-  if (items.some(item => item.type === 'answer')) {
-    return
-  }
-
-  items.push({
-    type: 'answer',
-    status: 'active',
-    title: '生成回答',
-    detail: '正在流式输出最终答案'
-  })
-}
-
-function completeAnswerTrace(items) {
-  ensureAnswerTrace(items)
-  const index = findLastIndex(items, item => item.type === 'answer')
-  if (index >= 0) {
-    items[index] = {
-      ...items[index],
-      status: 'done',
-      detail: '最终答案已生成'
-    }
-  }
-}
-
-function finishActiveTraceItems(items, status) {
+function normalizeSources(items) {
+  const seen = new Set()
+  const sources = []
   for (const item of items) {
-    if (item.status === 'active') {
-      item.status = status
-      if (status === 'interrupted') item.detail = '已中断'
-    }
+    if (!item || typeof item !== 'object') continue
+    const path = typeof item.path === 'string' ? item.path.trim() : ''
+    const link = resolveWebLink(item.url)
+    const href = link?.href || ''
+    const title = (typeof item.title === 'string' && item.title.trim()) || path || href
+    const key = href || path || title
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    sources.push({ title, href, path, external: Boolean(link?.external) })
   }
+  return sources
 }
 
-function summarizeTrace(items, forceStatus) {
-  if (forceStatus === 'interrupted') {
-    return { status: 'interrupted', summary: '思考已中断' }
-  }
-  if (forceStatus === 'done') {
-    return { status: 'done', summary: '思考完成' }
-  }
-
-  const active = items[findLastIndex(items, item => item.status === 'active')]
-  if (active) {
-    if (active.type === 'tool') {
-      return { status: 'running', summary: `正在${active.title}…` }
-    }
-    if (active.type === 'answer') {
-      return { status: 'running', summary: '正在整理回答…' }
-    }
-    return { status: 'running', summary: '正在分析问题…' }
-  }
-
-  if (items.some(item => item.status === 'interrupted')) {
-    return { status: 'interrupted', summary: '思考已中断' }
-  }
-
-  if (items.some(item => item.type === 'answer' && item.status === 'done')) {
-    return { status: 'done', summary: '思考完成' }
-  }
-
-  return { status: 'running', summary: '正在分析问题…' }
-}
-
-function renderAgentTrace(items) {
-  return `
-    <div class="agent-trace">
-      ${items.map(renderTraceItem).join('')}
-    </div>
-  `
-}
-
-function renderTraceItem(item) {
-  const state = item.status || 'done'
-  const kind = ['tool', 'answer'].includes(item.type) ? item.type : 'thinking'
-  const detail = item.detail ? `<div class="agent-trace-detail">${formatTraceDetail(item.detail)}</div>` : ''
-
-  return `
-    <div class="agent-trace-item ${kind} ${state}">
-      <div class="agent-trace-dot" aria-hidden="true">${traceIcon(kind, state)}</div>
-      <div class="agent-trace-body">
-        <div class="agent-trace-title">${escapeHtml(item.title || 'Agent')}</div>
-        ${detail}
-      </div>
-    </div>
-  `
-}
-
-function traceIcon(kind, state) {
-  if (state === 'active') return '<span class="agent-trace-spinner"></span>'
-  if (state === 'interrupted') return '!'
-  if (state === 'done') return '✓'
-  return '•'
-}
-
-function formatTraceDetail(value) {
-  return escapeHtml(value)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\n/g, '<br>')
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-function findLastIndex(items, predicate) {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (predicate(items[index])) return index
-  }
-  return -1
+function readUsage(event) {
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  const input = count(event.input_tokens ?? event.inputTokens)
+  const output = count(event.output_tokens ?? event.outputTokens)
+  const total = count(event.total_tokens ?? event.totalTokens)
+    ?? (input !== undefined && output !== undefined ? input + output : undefined)
+  if (input === undefined && output === undefined && total === undefined) return
+  return { input_tokens: input, output_tokens: output, total_tokens: total }
 }
 
 function createConversationId() {
@@ -417,7 +283,7 @@ export function formatToolName(name) {
     recipe: '查找配置方案'
   }
   if (!name) return 'Agent 工具'
-  if (labels[name]) return labels[name]
+  if (Object.hasOwn(labels, name)) return labels[name]
   if (name.startsWith('handoff:')) return '转交专家代理'
   return name.replace(/_/g, ' ')
 }

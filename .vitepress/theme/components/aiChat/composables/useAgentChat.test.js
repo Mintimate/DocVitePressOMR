@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { formatToolName, useAgentChat } from './useAgentChat.js'
 import { useChat } from './useChat.js'
-import { useMarkdown } from './useMarkdown.js'
+import { resolveWebLink, useMarkdown } from './useMarkdown.js'
 
 const encoder = new TextEncoder()
 const contentType = 'text/event-stream; charset=utf-8'
@@ -55,7 +55,8 @@ test('retains the streamed answer and rejects EOF without a complete terminal fr
 
   await assert.rejects(chat.send(), /中断/)
   assert.equal(chat.reply.text, '回答片段')
-  assert.match(chat.reply.thinkHtml, /interrupted/)
+  assert.equal(chat.reply.traceStatus, 'interrupted')
+  assert.equal(chat.reply.steps.at(-1).status, 'interrupted')
   assert.deepEqual(chat.completed, [])
 })
 
@@ -136,7 +137,7 @@ test('renders Markdown while treating raw HTML and user input as text', () => {
   const markup = '<span>text</span>'
   assert.match(convertToHtml(`**回答** ${markup}`), /<strong>回答<\/strong> &lt;span&gt;text&lt;\/span&gt;/)
 
-  const chat = useChat(convertToHtml)
+  const chat = useChat()
   chat.addUserMessage(markup)
   assert.equal(chat.messages.value[0].text, markup)
   assert.equal(chat.messages.value[0].html, undefined)
@@ -147,6 +148,22 @@ test('renders Markdown while treating raw HTML and user input as text', () => {
     { role: 'user', content: markup },
     { role: 'assistant', content: '回复' }
   ])
+})
+
+test('routes official docs through VitePress on preview hosts and opens external docs separately', () => {
+  const preview = 'http://localhost:5173'
+  assert.deepEqual(resolveWebLink('https://www.mintimate.cc/zh/guide/index.md?q=1#rime', preview),
+    { href: '/zh/guide/?q=1#rime', external: false })
+  assert.deepEqual(resolveWebLink('/en/guide/installRime.html', preview),
+    { href: '/en/guide/installRime.html', external: false })
+  assert.deepEqual(resolveWebLink('https://docs.example/zh/manual.html', preview),
+    { href: 'https://docs.example/zh/manual.html', external: true })
+  const { convertToHtml } = useMarkdown()
+  const html = convertToHtml('[安装](https://www.mintimate.cc/zh/guide/installRime.md#mac) [参考](https://docs.example/rime) [正文](#正文)')
+  assert.match(html, /<a href="\/zh\/guide\/installRime\.html#mac">安装<\/a>/)
+  assert.match(html, /<a href="https:\/\/docs\.example\/rime" target="_blank" rel="noopener noreferrer">参考<\/a>/)
+  assert.match(html, /<a href="#[^"]+">正文<\/a>/)
+  assert.doesNotMatch(convertToHtml('[危险](javascript:alert(1))'), /<a /)
 })
 
 test('formats internal agent tool names and summarizes trace status for the UI', async (t) => {
@@ -168,16 +185,71 @@ test('formats internal agent tool names and summarizes trace status for the UI',
   const chat = createChat(t, new Response(wire, { headers: { 'Content-Type': contentType } }))
   await chat.send()
 
-  assert.equal(chat.reply.thinkStatus, 'done')
-  assert.equal(chat.reply.thinkSummary, '思考完成')
-  assert.equal(chat.reply.thinkStepCount, 4)
-  assert.match(chat.reply.thinkHtml, /确认问题范围/)
-  assert.match(chat.reply.thinkHtml, /规划文档检索/)
-  assert.doesNotMatch(chat.reply.thinkHtml, /judge_off_topic|plan_knowledge_queries/)
+  assert.equal(chat.reply.traceStatus, 'done')
+  assert.deepEqual(chat.reply.steps.map(step => step.title), ['分析问题', '确认问题范围', '规划文档检索', '生成回答'])
+  assert.ok(chat.reply.steps.every(step => step.status === 'done'))
+})
+
+test('pairs interleaved tool results and retains the queries, safe sources and reported usage', async (t) => {
+  const name = 'oh_my_rime_knowledge_base'
+  const events = [
+    { type: 'tool_call', name, call_id: 'a', queries: [' 雾凇 ', '雾凇'] },
+    { type: 'tool_call', name, call_id: 'b', query: '重部署' },
+    { type: 'tool_result', name, call_id: 'a', status: 'ok', content: '已命中', sources: [
+      { title: '官方文档', url: 'https://example.org/guide' },
+      { title: '同一文档', url: 'https://example.org/guide' },
+      { path: '无链接来源', url: 'javascript:alert(1)' },
+      { title: '站内文档', url: 'https://www.mintimate.cc/zh/guide/index.md' },
+      { title: '相同本地链接', url: '/zh/guide/' },
+      { title: '无效地址', url: '//external.example/' }
+    ] },
+    { type: 'tool_result', name, call_id: 'b', status: 'empty' },
+    { type: 'ai_response', content: '说明' },
+    { type: 'usage', input_tokens: 42, output_tokens: 13 }
+  ]
+  const wire = events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n'
+  const chat = createChat(t, new Response(wire, { headers: { 'Content-Type': contentType } }))
+  await chat.send()
+
+  const [first, second] = chat.reply.steps
+  assert.deepEqual(first.queries, ['雾凇'])
+  assert.equal(first.detail, '已命中')
+  assert.deepEqual(first.sources.map(source => [source.title, source.href]), [
+    ['官方文档', 'https://example.org/guide'], ['无链接来源', ''], ['站内文档', '/zh/guide/'], ['无效地址', '']
+  ])
+  assert.equal(first.sources[0].external, true)
+  assert.equal(first.sources[2].external, false)
+  assert.deepEqual(second.queries, ['重部署'])
+  assert.equal(second.status, 'empty')
+  assert.equal(chat.reply.steps.length, 3)
+  assert.deepEqual(chat.reply.usage, { input_tokens: 42, output_tokens: 13, total_tokens: 55 })
+})
+
+test('follows streamed replies until the reader scrolls away', async () => {
+  const chat = useChat()
+  chat.messagesContainer.value = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }
+  const container = chat.messagesContainer.value
+  chat.handleScroll()
+  container.scrollHeight += 200
+  chat.smartScrollToBottom()
+  await nextTick()
+  assert.equal(container.scrollTop, 800)
+
+  container.scrollTop = 120
+  chat.handleScroll()
+  container.scrollHeight += 350
+  chat.smartScrollToBottom()
+  await nextTick()
+  assert.equal(container.scrollTop, 120)
+  assert.equal(chat.showScrollBottom.value, true)
+
+  chat.scrollToBottom()
+  assert.equal(container.scrollTop, 1150)
+  assert.equal(chat.showScrollBottom.value, false)
 })
 
 test('keeps the most recent complete turns within the Agent context limit', () => {
-  const chat = useChat(String)
+  const chat = useChat()
   const longAnswer = '🍵'.repeat(2700)
   for (const question of ['第一轮', '第二轮', '第三轮']) {
     chat.addCompletedTurn(question, longAnswer)
