@@ -4,11 +4,16 @@ title: 配置教程
 aside: true
 ---
 
+<script setup>
+import GuideQuestions from '../../.vitepress/theme/components/GuideQuestions.vue'
+</script>
 
 # 配置教程
 现在，开始我们的薄荷拼音配置；其实配置的方法很简单，只需要下载并安装当前系统的rime输入法，之后导入薄荷拼音并重新部署即可。
 
 当然，如果先根据自己的喜好进行深度定制，对于新手可能有一些难度；建议在配合本文档的情况下，配合搜索引擎和rime官方文档进行了解。
+
+<GuideQuestions />
 
 如果认为本文档或者薄荷拼音对你很有帮助，可以请我喝咖啡:
 

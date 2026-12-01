@@ -85,7 +85,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, withBase } from 'vitepress'
 
-const props = defineProps({ open: Boolean, captchaActive: Boolean })
+const props = defineProps({ open: Boolean, captchaActive: Boolean, returnFocusTo: Object })
 const emit = defineEmits(['open', 'close'])
 const route = useRoute()
 const launcher = ref(null)
@@ -190,7 +190,9 @@ watch(() => props.open, open => {
   } else {
     finishResize()
     expanded.value = false
-    launcher.value?.focus({ preventScroll: true })
+    const opener = props.returnFocusTo
+    const target = opener?.isConnected && opener !== document.body ? opener : launcher.value
+    target?.focus({ preventScroll: true })
   }
 }, { flush: 'post' })
 

@@ -2,6 +2,7 @@
   <ChatPanel
     :open="isOpen"
     :captcha-active="captchaState.isVerifying"
+    :return-focus-to="openedFrom"
     @open="openChat"
     @close="closeChat"
   >
@@ -127,7 +128,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import qCloudCaptcha from '../captcha/qCloudCaptcha.vue'
 import AgentTrace from './AgentTrace.vue'
 import ChatPanel from './ChatPanel.vue'
@@ -165,6 +166,7 @@ const isMessageTooLong = computed(() => inputMessage.value.trim().length > MAX_A
 const isBusy = computed(() => isLoading.value || captchaState.value.isVerifying)
 const copiedIndex = ref(-1)
 const captchaError = ref('')
+const openedFrom = shallowRef(null)
 let copyTimer
 let pendingRequest
 let activeRequest
@@ -188,12 +190,33 @@ function resizeTextarea() {
   textarea.style.height = Math.min(textarea.scrollHeight, 120) + 'px'
 }
 
-function openChat() {
+function openChat(trigger) {
   if (isOpen.value) return
+  openedFrom.value = trigger instanceof HTMLElement ? trigger : document.activeElement
   isOpen.value = true
   nextTick(() => {
     scrollToBottom()
     resizeTextarea()
+  })
+}
+
+function askFromDocument(event) {
+  openChat(event.target)
+  const { prompt, autoSend } = event.detail || {}
+  if (typeof prompt !== 'string' || !prompt.trim() || captchaState.value.isVerifying) return
+  const question = prompt.trim()
+  if (autoSend === true && !isLoading.value && question.length <= MAX_AGENT_MESSAGE_CHARS) {
+    sendMessage(question)
+    return
+  }
+
+  const draft = inputMessage.value.trimEnd()
+  if (draft !== question && !draft.endsWith('\n\n' + question)) {
+    inputMessage.value = draft ? draft + '\n\n' + question : question
+  }
+  nextTick(() => {
+    resizeTextarea()
+    textareaRef.value?.focus({ preventScroll: true })
   })
 }
 
@@ -245,7 +268,7 @@ function sendMessage(prompt, retryIndex) {
   const message = (prompt ?? inputMessage.value).trim()
   if (!message || message.length > MAX_AGENT_MESSAGE_CHARS || isBusy.value) return
   captchaError.value = ''
-  pendingRequest = { message, retryIndex }
+  pendingRequest = { message, retryIndex, clearMatchingDraft: prompt === undefined || retryIndex !== undefined }
   triggerCaptcha(props.enableCaptcha, proceedWithMessage)
 }
 
@@ -259,14 +282,14 @@ function stopGeneration() {
 
 async function proceedWithMessage() {
   if (!pendingRequest) return
-  const { message, retryIndex } = pendingRequest
+  const { message, retryIndex, clearMatchingDraft } = pendingRequest
   pendingRequest = undefined
 
   // Retry the last failed turn in place. An older question starts a new turn.
   const replaceLast = retryIndex === messages.value.length - 1
   if (!replaceLast) addUserMessage(message)
   const aiMessageIndex = addAiMessagePlaceholder(replaceLast ? retryIndex : undefined)
-  if (inputMessage.value.trim() === message) inputMessage.value = ''
+  if (clearMatchingDraft && inputMessage.value.trim() === message) inputMessage.value = ''
   copiedIndex.value = -1
   isLoading.value = true
   const request = new AbortController()
@@ -315,7 +338,9 @@ async function proceedWithMessage() {
   }
 }
 
+onMounted(() => window.addEventListener('oh-my-rime:ask', askFromDocument))
 onUnmounted(() => {
+  window.removeEventListener('oh-my-rime:ask', askFromDocument)
   activeRequest?.abort()
   activeRequest = undefined
   clearTimeout(copyTimer)
