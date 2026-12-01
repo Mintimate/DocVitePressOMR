@@ -8,7 +8,7 @@ const MAX_AGENT_CONTEXT_CHARS = 16_000
  * 聊天核心逻辑 composable
  * 封装消息管理、历史记录、滚动控制等基础聊天功能
  */
-export function useChat(convertToHtml) {
+export function useChat() {
   const isOpen = ref(false)
   const inputMessage = ref('')
   const messages = ref([])
@@ -19,12 +19,7 @@ export function useChat(convertToHtml) {
   // 存储对话历史记录，用于上下文联系
   const chatHistory = ref([])
 
-  // 滚动控制相关
-  const isUserScrolling = ref(false)
-  const scrollTimeout = ref(null)
-
-  // 存储待发送的消息
-  const pendingMessage = ref('')
+  const showScrollBottom = ref(false)
 
   /**
    * 在 Agent 的字符预算内保留最近的完整问答
@@ -54,81 +49,30 @@ export function useChat(convertToHtml) {
     return turns.length ? context + historyHeader + turns.reverse().join('\n') : context
   }
 
-  /**
-   * 检查是否应该自动滚动到底部
-   */
-  const shouldAutoScroll = () => {
-    if (!messagesContainer.value) return false
-    const container = messagesContainer.value
-    const threshold = 100
-    return container.scrollTop + container.clientHeight >= container.scrollHeight - threshold
-  }
-
-  /**
-   * 滚动到底部
-   */
-  const scrollToBottom = () => {
-    if (messagesContainer.value) {
-      messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
-    }
-  }
-
-  /**
-   * 智能滚动到底部（仅在用户未手动滚动且接近底部时自动滚动）
-   */
-  const smartScrollToBottom = (force = false) => {
-    if (force || (!isUserScrolling.value && shouldAutoScroll())) {
-      nextTick(() => {
-        scrollToBottom()
-      })
-    }
-  }
-
-  /**
-   * 处理用户滚动事件
-   */
   const handleScroll = () => {
-    isUserScrolling.value = true
-    if (scrollTimeout.value) {
-      clearTimeout(scrollTimeout.value)
+    const container = messagesContainer.value
+    if (container) {
+      showScrollBottom.value = container.scrollHeight - container.scrollTop - container.clientHeight > 64
     }
-    scrollTimeout.value = setTimeout(() => {
-      isUserScrolling.value = false
-    }, 500)
   }
 
-  /**
-   * 切换思考内容展开/收起
-   * @param {number} index - 消息索引
-   */
-  const toggleThink = (index) => {
-    messages.value[index].thinkExpanded = !messages.value[index].thinkExpanded
+  const scrollToBottom = () => {
+    const container = messagesContainer.value
+    if (container) container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight)
+    showScrollBottom.value = false
   }
 
-  /**
-   * 添加欢迎消息
-   * @param {string} welcomeMessage - 欢迎消息文本
-   */
-  const addWelcomeMessage = (welcomeMessage) => {
-    messages.value.push({
-      type: 'ai',
-      isWelcome: true,
-      text: welcomeMessage,
-      html: convertToHtml(welcomeMessage),
-      timestamp: new Date()
+  const smartScrollToBottom = () => {
+    nextTick(() => {
+      if (!showScrollBottom.value) scrollToBottom()
     })
   }
 
-  /**
-   * 重置会话消息与上下文历史
-   * @param {string} welcomeMessage - 欢迎消息文本
-   */
-  const resetMessages = (welcomeMessage) => {
+  const resetMessages = () => {
     messages.value = []
     chatHistory.value = []
-    if (welcomeMessage) {
-      addWelcomeMessage(welcomeMessage)
-    }
+    inputMessage.value = ''
+    showScrollBottom.value = false
   }
 
   /**
@@ -147,14 +91,13 @@ export function useChat(convertToHtml) {
    * 添加 AI 消息占位符
    * @returns {number} 新增消息的索引
    */
-  const addAiMessagePlaceholder = () => {
-    const index = messages.value.length
-    messages.value.push({
+  const addAiMessagePlaceholder = (index = messages.value.length) => {
+    messages.value[index] = {
       type: 'ai',
       text: '',
       html: '',
       timestamp: new Date()
-    })
+    }
     return index
   }
 
@@ -173,50 +116,6 @@ export function useChat(convertToHtml) {
     const maxEntries = Math.max(0, Math.floor(maxHistoryTurns) || 0) * 2
     if (chatHistory.value.length > maxEntries * 2) {
       chatHistory.value = chatHistory.value.slice(chatHistory.value.length - maxEntries)
-    }
-  }
-
-  /**
-   * 切换聊天窗口打开/关闭
-   */
-  const toggleChat = () => {
-    isOpen.value = !isOpen.value
-    if (isOpen.value) {
-      nextTick(() => {
-        scrollToBottom()
-        if (textareaRef.value) {
-          textareaRef.value.focus()
-        }
-        if (messagesContainer.value) {
-          messagesContainer.value.addEventListener('scroll', handleScroll, { passive: true })
-        }
-      })
-    } else {
-      if (messagesContainer.value) {
-        messagesContainer.value.removeEventListener('scroll', handleScroll)
-      }
-    }
-  }
-
-  /**
-   * 关闭聊天窗口
-   */
-  const closeChat = () => {
-    isOpen.value = false
-    if (messagesContainer.value) {
-      messagesContainer.value.removeEventListener('scroll', handleScroll)
-    }
-  }
-
-  /**
-   * 清理滚动监听器和定时器
-   */
-  const cleanup = () => {
-    if (messagesContainer.value) {
-      messagesContainer.value.removeEventListener('scroll', handleScroll)
-    }
-    if (scrollTimeout.value) {
-      clearTimeout(scrollTimeout.value)
     }
   }
 
@@ -255,21 +154,16 @@ export function useChat(convertToHtml) {
     messagesContainer,
     textareaRef,
     chatHistory,
-    pendingMessage,
+    showScrollBottom,
     getAgentContext,
     scrollToBottom,
     smartScrollToBottom,
     handleScroll,
-    toggleThink,
-    addWelcomeMessage,
     resetMessages,
     addUserMessage,
     addAiMessagePlaceholder,
     addCompletedTurn,
     trimHistory,
-    toggleChat,
-    closeChat,
-    cleanup,
     handleKeydown,
     formatTime
   }
