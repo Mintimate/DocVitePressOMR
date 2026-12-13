@@ -92,6 +92,22 @@ patch:
 
 ![修改配置文件](/image/guide/modifySchemaWithLMDG.webp)
 
+## 如何确认语言模型已生效
+
+重新部署后，切换到配置了模型的薄荷拼音方案，在中文模式下输入 `/mx`。如果看到 `〔语言模型已生效 · wanxiang-lts-zh-hans.gram〕`，说明自检时模型参与了造句。按 `Esc` 退出查询。
+
+只有输入 `/mx` 时，`model_status` 才会比较几组短句的语法评分，检查模型能否参与造句。自检不读写用户词典。修改配置或更换模型文件后，请重新部署再查。
+
+| 提示 | 如何处理 |
+| --- | --- |
+| 未配置语言模型 | 检查当前方案的 `.custom.yaml`。薄荷全拼用 `rime_mint.custom.yaml`，小鹤双拼用 `double_pinyin_flypy.custom.yaml`。 |
+| 模型文件缺失或不可读 | 核对提示中的文件名和 Rime 用户目录里的文件名。`grammar/language` 应填写文件名去掉 `.gram` 后的部分。 |
+| 模型文件格式异常 | 重新下载模型，确认拿到的是 `.gram` 文件。 |
+| 模型未确认，请检查 Octagram | 检查 Octagram 插件和 Rime 日志。自检短句也可能没有命中模型，仅凭这条提示无法断定加载失败。 |
+| 当前环境无法验证语言模型 | 当前环境可能缺少自检所需的 Lua 接口，请查看 Rime 日志确认加载结果。 |
+
+在 Fedora 上，可以用 `rpm -q librime-octagram` 检查[独立的 Octagram 软件包](https://packages.fedoraproject.org/pkgs/librime/librime-octagram/)。如果尚未安装，可执行 `sudo dnf install librime-octagram`，然后重启输入法并重新部署。
+
 ## 使用建议
 建议喜欢打长句的小伙伴，可以加载万象拼音模型，这样对于长句的识别更加准确。
 

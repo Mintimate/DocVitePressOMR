@@ -92,6 +92,22 @@ If you want to directly modify `rime_mint.schema.yaml`, you can modify it as fol
 
 ![Modify Configuration File](/image/guide/modifySchemaWithLMDG.webp)
 
+## Check whether the language model is active
+
+After redeploying, select the Oh My Rime Pinyin schema you configured and type `/mx` in Chinese mode. A message such as `〔语言模型已生效 · wanxiang-lts-zh-hans.gram〕` means the model contributed to sentence scoring during the check. Press `Esc` to dismiss it.
+
+Each time you type `/mx`, `model_status` compares grammar scores for a few short sentences without accessing your user dictionary. Redeploy after changing the configuration or replacing the model file.
+
+| Message | What to check |
+| --- | --- |
+| 未配置语言模型 | Check the configuration for the selected schema. Use `rime_mint.custom.yaml` for full Pinyin or `double_pinyin_flypy.custom.yaml` for Xiaohe double Pinyin. |
+| 模型文件缺失或不可读 | Check that the file in your Rime user directory is readable and matches the displayed name. Set `grammar/language` to the file name without `.gram`. |
+| 模型文件格式异常 | Download the model again and verify that you have the `.gram` file. |
+| 模型未确认，请检查 Octagram | Check the Octagram plugin and Rime logs. The test sentences may have missed the model’s entries, so this result is inconclusive. |
+| 当前环境无法验证语言模型 | Your installation may lack the Lua interfaces needed for the check. Consult the Rime logs to verify loading. |
+
+On Fedora, run `rpm -q librime-octagram` to check for the [Octagram package](https://packages.fedoraproject.org/pkgs/librime/librime-octagram/). If it is missing, run `sudo dnf install librime-octagram`, restart the input method, and redeploy.
+
 ## Usage Recommendations
 It is recommended for those who like to type long sentences to load the RIME-LMDG Model, as it provides more accurate recognition for long sentences.
 
