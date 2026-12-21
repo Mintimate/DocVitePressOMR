@@ -7,9 +7,14 @@ import { zh } from "./config/zh.mts";
 import { loadEnv } from "vite";
 import type { HeadConfig } from "vitepress";
 import { resolveUmamiConfig } from "./config/umami.mjs";
+import { existsSync, readFileSync } from "node:fs";
 
 // https://vitepress.dev/reference/site-config
 export default ({ mode }) => {
+  // The Docker context deliberately excludes .git. CNB supplies only public page timestamps.
+  const timesFile = '.vitepress/page-times.json';
+  const pageTimes: Record<string, number> = existsSync(timesFile)
+    ? JSON.parse(readFileSync(timesFile, 'utf8')) : {};
   const umamiConfig = resolveUmamiConfig(loadEnv(mode, process.cwd(), 'UMAMI_'));
   const umamiHead: HeadConfig[] = umamiConfig ? [
     ['script', {
@@ -26,7 +31,12 @@ export default ({ mode }) => {
         theme:'forest'
     },
     ignoreDeadLinks: true,
-    lastUpdated: true,
+    lastUpdated: existsSync('.git'),
+    transformPageData(page) {
+      if (!page.lastUpdated && page.frontmatter.lastUpdated !== false && pageTimes[page.relativePath]) {
+        return { lastUpdated: pageTimes[page.relativePath] };
+      }
+    },
     title: "oh-my-rime输入法",
     description: "一套快速初始化rime的模板，因为平时我使用oh-my-zsh，在使用rime时候，有种用omz的感觉；所以我给它取名叫oh-my-rime，你也可以叫它薄荷输入法，亦或者Mint Input。",
     head: [
@@ -101,7 +111,13 @@ export default ({ mode }) => {
         ],
     },
     sitemap: {
-        hostname: 'https://www.mintimate.cc'
+        hostname: 'https://www.mintimate.cc',
+        transformItems(items) {
+          return items.map(item => {
+            const file = item.url.replace(/(^|\/)$/, '$1index').replace(/(\.html)?$/, '.md');
+            return { ...item, lastmod: item.lastmod || pageTimes[file] };
+          });
+        }
     }
   })
 }

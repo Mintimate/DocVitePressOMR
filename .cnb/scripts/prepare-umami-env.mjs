@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { resolveCaptchaBuildEnv } from '../../.vitepress/config/captcha.mjs'
 import { resolveUmamiConfig } from '../../.vitepress/config/umami.mjs'
 
@@ -33,4 +34,10 @@ const contents = Object.entries(publicEnv).map(([key, value]) => {
 }).join('\n') + '\n'
 
 writeFileSync('.env.production.local', contents, { mode: 0o600 })
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trimEnd()
+const files = git('ls-files', '-z', '--', 'index.md', 'zh/*.md', 'en/*.md').split('\0').filter(Boolean)
+const pageTimes = Object.fromEntries(files.map(file => [
+  file, Number(git('log', '-1', '--format=%at', '--', file)) * 1000
+]))
+writeFileSync('.vitepress/page-times.json', JSON.stringify(pageTimes))
 console.log('[Build] Prepared site configuration in .env.production.local')
