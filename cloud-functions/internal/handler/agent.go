@@ -3,7 +3,6 @@ package handler
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -46,7 +45,7 @@ func AgentChat(cfg config.Config) gin.HandlerFunc {
 			return
 		}
 
-		resp, conversationID, err := createAgentRequest(c.Request.Context(), cfg, req)
+		resp, conversationID, err := createAgentRequest(c, cfg, req)
 		if err != nil {
 			c.JSON(http.StatusBadGateway, chatResponse{Success: false, Message: err.Error()})
 			return
@@ -78,7 +77,7 @@ func AgentStreamChat(cfg config.Config) gin.HandlerFunc {
 			return
 		}
 
-		resp, conversationID, err := createAgentRequest(c.Request.Context(), cfg, req)
+		resp, conversationID, err := createAgentRequest(c, cfg, req)
 		c.Header("X-Agent-Conversation-Id", conversationID)
 		if resp != nil {
 			defer resp.Body.Close()
@@ -134,14 +133,17 @@ func bindAgentChatRequest(c *gin.Context) (agentChatRequest, bool) {
 	return req, true
 }
 
-func createAgentRequest(ctx context.Context, cfg config.Config, req agentChatRequest) (*http.Response, string, error) {
+// Forward only the Agent session, never the site's other cookies or authorization headers.
+var agentSessionID = regexp.MustCompile("^[0-9a-f-]{36}$")
+
+func createAgentRequest(c *gin.Context, cfg config.Config, req agentChatRequest) (*http.Response, string, error) {
 	conversationID := normalizeAgentConversationID(req.ConversationID)
 	payload, _ := json.Marshal(map[string]string{
 		"message": strings.TrimSpace(req.Message),
 		"context": req.Context,
 	})
 
-	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.AgentBaseURL+"/chat", bytes.NewReader(payload))
+	upstreamReq, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, cfg.AgentBaseURL+"/chat", bytes.NewReader(payload))
 	if err != nil {
 		return nil, conversationID, err
 	}
@@ -149,10 +151,22 @@ func createAgentRequest(ctx context.Context, cfg config.Config, req agentChatReq
 	upstreamReq.Header.Set("Content-Type", "application/json; charset=utf-8")
 	upstreamReq.Header.Set("makers-conversation-id", conversationID)
 
-	client := &http.Client{Timeout: 0}
+	if cookie, err := c.Request.Cookie("omr_docs_sid"); err == nil && agentSessionID.MatchString(cookie.Value) {
+		upstreamReq.AddCookie(&http.Cookie{Name: "omr_sid", Value: cookie.Value})
+	}
+	client := &http.Client{Timeout: 200 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(upstreamReq)
 	if err != nil {
 		return nil, conversationID, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		for _, cookie := range resp.Cookies() {
+			if cookie.Name == "omr_sid" && agentSessionID.MatchString(cookie.Value) {
+				http.SetCookie(c.Writer, &http.Cookie{Name: "omr_docs_sid", Value: cookie.Value, Path: "/api/v1/",
+					Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 7 * 86400})
+				break
+			}
+		}
 	}
 	return resp, conversationID, nil
 }

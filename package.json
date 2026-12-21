@@ -14,6 +14,7 @@
   },
   "scripts": {
     "dev": "vitepress dev",
+    "test": "node --test .vitepress/config/*.test.mjs .vitepress/theme/components/aiChat/composables/*.test.js",
     "build": "vitepress build",
     "preview": "vitepress preview"
   },

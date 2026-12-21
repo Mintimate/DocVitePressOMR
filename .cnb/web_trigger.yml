@@ -1,8 +1,8 @@
-# 手动触发按钮配置
 branch:
-  - reg: ^main
+  - reg: ^main$
     buttons:
-      - name: 覆盖最新版本 Tag
+      - name: 更新 latest 下载资源
+        description: 采集四个上游文件和两个在线方案包，不部署文档
         event: web_trigger_clean
         permissions:
           roles: [master, owner]

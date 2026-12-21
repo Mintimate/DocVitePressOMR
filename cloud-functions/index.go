@@ -1,30 +1,17 @@
-// Oh My Rime Agent 后端 — EdgeOne Pages Go Cloud Function (Framework 模式)
-//
-// 路由总览：
-//
-//	GET  /                     — 服务信息
-//	GET  /api/v1/health        — 健康检查
-//	POST /api/v1/chat          — Agent 非流式问答（需验证码）
-//	POST /api/v1/chat/stream   — Agent 流式问答（SSE，需验证码）
-//	POST /api/v1/agent/chat/stream — Agent 流式问答别名（SSE，需验证码）
-//	GET  /api/v1/mcp/tools     — Tool Use 工具列表（前端 AI 组件）
-//	POST /api/v1/mcp/tools/call — Tool Use 工具调用（前端 AI 组件）
-//	POST /api/v1/mcp/llm/chat  — Tool Use LLM 聊天（需验证码）
-//
-// 包结构：
-//
-//	internal/config/     — Config 结构、loadConfig、CORS 中间件、AI 客户端
-//	internal/knowledge/  — CNB 知识库 HTTP 客户端、结果格式化
-//	internal/handler/    — 各路由 handler（agent.go / rag.go / tooluse.go）
-//	internal/captcha/    — 多提供商验证码服务（Cloudflare Turnstile 等）
-//	internal/middleware/  — 验证码中间件（session token 机制）
+// One HTTP service serves the VitePress build and the same-origin docs API.
 package main
 
 import (
+	"context"
+	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	openai "github.com/sashabaranov/go-openai"
 
 	"cloud-functions/internal/captcha"
 	"cloud-functions/internal/config"
@@ -32,60 +19,83 @@ import (
 	"cloud-functions/internal/middleware"
 )
 
+var version = "dev"
+
 func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "9000"
+	}
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		client := http.Client{Timeout: 3 * time.Second}
+		resp, err := client.Get("http://127.0.0.1:" + port + "/api/v1/health")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+		resp.Body.Close()
+		return
+	}
 	gin.SetMode(gin.ReleaseMode)
-	cfg := config.Load()
-	aiClient := config.NewAIClient(cfg)
-
-	r := gin.New()
-	r.Use(gin.Recovery())
-	r.Use(config.CORSMiddleware())
-
-	// 初始化验证码服务
-	captchaService := captcha.NewService(cfg)
-
-	// 初始化验证码中间件
-	captchaMiddleware := middleware.NewCaptchaMiddleware(captchaService)
-
-	registerRoutes(r, cfg, aiClient, captchaMiddleware)
-	r.Run(":9000")
+	router := newRouter(config.Load(), os.Getenv("STATIC_DIR"))
+	server := &http.Server{
+		Addr: ":" + port, Handler: router,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log.Printf("docs %s listening on %s", version, server.Addr)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+	<-ctx.Done()
+	drain, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := server.Shutdown(drain); err != nil {
+		log.Print(err)
+	}
 }
 
-// registerRoutes 是唯一的路由编排入口，保持 main() 整洁。
-func registerRoutes(r *gin.Engine, cfg config.Config, aiClient *openai.Client, captchaMW *middleware.CaptchaMiddleware) {
-	r.GET("/", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"service": "Oh My Rime Agent 后端",
-			"status":  "running",
-			"endpoints": map[string]string{
-				"health":      "/api/v1/health",
-				"chat":        "/api/v1/chat",
-				"stream":      "/api/v1/chat/stream",
-				"agentStream": "/api/v1/agent/chat/stream",
-				"tools":       "/api/v1/mcp/tools",
-			},
-		})
-	})
-
-	api := r.Group("/api/v1")
-	{
-		api.GET("/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"status": "ok", "message": "Agent 代理服务运行正常"})
-		})
-
-		// Agent 问答 — 前端 AI 组件直接调用（需验证码）
-		api.POST("/chat", captchaMW.VerifyCaptcha(), handler.AgentChat(cfg))
-		api.POST("/chat/stream", captchaMW.VerifyCaptcha(), handler.AgentStreamChat(cfg))
-		api.POST("/agent/chat/stream", captchaMW.VerifyCaptcha(), handler.AgentStreamChat(cfg))
-
-		// Tool Use — 前端 AI 组件 Function Calling 流程
-		mcpGroup := api.Group("/mcp")
-		{
-			mcpGroup.GET("/tools", handler.ToolsList(cfg))
-			// tools/call 不加验证码，避免与 llm/chat 流程中重复弹出
-			mcpGroup.POST("/tools/call", handler.ToolsCall(cfg))
-			// LLM 聊天 — 作为 MCP 流程的入口鉴权点（需验证码）
-			mcpGroup.POST("/llm/chat", captchaMW.VerifyCaptcha(), handler.LLMChat(cfg, aiClient))
+func newRouter(cfg config.Config, staticDir string) *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	var proxies []string
+	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
+		for _, p := range strings.Split(raw, ",") {
+			proxies = append(proxies, strings.TrimSpace(p))
 		}
 	}
+	if err := r.SetTrustedProxies(proxies); err != nil {
+		panic(err)
+	}
+	captchaMW := middleware.NewCaptchaMiddleware(captcha.NewService(cfg))
+	api := r.Group("/api/v1")
+	api.Use(func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+		c.Next()
+	})
+	api.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "version": version, "message": "Agent 代理服务运行正常"})
+	})
+	api.POST("/chat", captchaMW.VerifyCaptcha(), handler.AgentChat(cfg))
+	api.POST("/chat/stream", captchaMW.VerifyCaptcha(), handler.AgentStreamChat(cfg))
+	api.POST("/agent/chat/stream", captchaMW.VerifyCaptcha(), handler.AgentStreamChat(cfg))
+
+	// /mcp is a retirement notice. Do not expose the old model/tool endpoints by default.
+	if os.Getenv("ENABLE_LEGACY_MCP") == "true" {
+		mcp := api.Group("/mcp")
+		mcp.GET("/tools", handler.ToolsList(cfg))
+		mcp.POST("/tools/call", handler.ToolsCall(cfg))
+		mcp.POST("/llm/chat", captchaMW.VerifyCaptcha(), handler.LLMChat(cfg, config.NewAIClient(cfg)))
+	}
+	if staticDir != "" {
+		site, err := handler.NewSite(staticDir)
+		if err != nil {
+			panic(err)
+		}
+		r.NoRoute(gin.WrapH(site))
+	}
+	return r
 }

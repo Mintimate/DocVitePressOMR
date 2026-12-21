@@ -1,32 +1,21 @@
-#!/bin/bash
-# 下载上游客户端并设置输出变量
+#!/usr/bin/env bash
+set -euo pipefail
 
-# 下载 weasel .exe 文件
-weasel_url=$(curl -sL -H "Authorization: Bearer ${GIT_PUBLIC_ACCESS_TOKEN}" \
-  https://api.github.com/repos/rime/weasel/releases/latest | grep -Eo 'https://[^"]+\.exe' | head -1)
-weasel_file=$(basename "$weasel_url")
-curl -LO "$weasel_url"
-mv "$weasel_file" weasel-installer-latest.exe
-echo "##[set-output weasel_file=$weasel_file]"
+# Read asset URLs from the GitHub JSON response. Keep API credentials off asset redirects.
+download() {
+  local repo=$1 release=$2 suffix=$3 filename=$4 url
+  url=$(curl -fsS --retry 3 --max-time 60 -H "Authorization: Bearer $GIT_PUBLIC_ACCESS_TOKEN" \
+    "https://api.github.com/repos/$repo/releases/$release" | node -e '
+      const release = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+      const asset = release.assets.find(a => a.name.endsWith(process.argv[1]))
+      if (!asset || !asset.browser_download_url.startsWith("https://github.com/")) process.exit(1)
+      console.log(asset.browser_download_url)
+    ' "$suffix")
+  curl -fsSL --proto '=https' --retry 3 --max-time 900 -o "$filename" "$url"
+  test -s "$filename"
+}
 
-# 下载 squirrel .pkg 文件
-squirrel_url=$(curl -sL -H "Authorization: Bearer ${GIT_PUBLIC_ACCESS_TOKEN}" \
-  https://api.github.com/repos/rime/squirrel/releases/latest | grep -Eo 'https://[^"]+\.pkg' | head -1)
-squirrel_file=$(basename "$squirrel_url")
-curl -LO "$squirrel_url"
-mv "$squirrel_file" Squirrel-latest.pkg
-echo "##[set-output squirrel_file=$squirrel_file]"
-
-# 下载 fcitx5-macOS installer
-fctix5_macOS_url=$(curl -sL -H "Authorization: Bearer ${GIT_PUBLIC_ACCESS_TOKEN}" \
-  https://api.github.com/repos/fcitx-contrib/fcitx5-macos-installer/releases/latest | grep -Eo 'https://[^"]+Rime.zip' | head -1)
-fctix5_macOS_file=$(basename "$fctix5_macOS_url")
-curl -LO "$fctix5_macOS_url"
-echo "##[set-output fctix5_macOS_file=$fctix5_macOS_file]"
-
-# 下载万象语言模型
-wanxiang_url=$(curl -sL -H "Authorization: Bearer ${GIT_PUBLIC_ACCESS_TOKEN}" \
-  https://api.github.com/repos/amzxyz/RIME-LMDG/releases/tags/LTS | grep -Eo 'https://[^"]+\.gram' | head -1)
-wanxiang_file=$(basename "$wanxiang_url")
-curl -LO "$wanxiang_url"
-echo "##[set-output wanxiang_file=$wanxiang_file]"
+download rime/weasel latest .exe weasel-installer-latest.exe
+download rime/squirrel latest .pkg Squirrel-latest.pkg
+download fcitx-contrib/fcitx5-macos-installer latest Rime.zip Fcitx5-Rime.zip
+download amzxyz/RIME-LMDG tags/LTS .gram wanxiang-lts-zh-hans.gram

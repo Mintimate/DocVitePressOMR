@@ -1,30 +1,17 @@
-# 标签发布流水线
-$:
+# 日期标签仅用于下载镜像。先准备所有文件，上传完成后再提升为 latest。
+"20??-??-??*":
   tag_push:
-    - docker:
-        image: docker.cnb.cool/flyinbug/dev-ops/nodejs:latest
-      imports:
-        - https://cnb.cool/Mintimate/secret/-/blob/main/SyncToGitHub.yml
+    - name: 更新下载镜像
+      lock:
+        key: docs-downloads
+        wait: true
+      docker:
+        image: node:22-bookworm
       stages:
-        - name: 创建日期
-          script: 
-            - DATETIME_TAG=$(date +%Y-%m-%d)
-            - echo "##[set-output DATETIME_TAG=$DATETIME_TAG]"
-          exports:
-            DATETIME_TAG: DATETIME_TAG
-        - name: 创建发布标签
-          type: git:release
-          options:
-            title: ${DATETIME_TAG}
-            description: Auto Sync at ${DATETIME_TAG}
-            latest: true
-        - name: 下载上游客户端
+        - name: 下载上游客户端和语言模型
+          imports:
+            - https://cnb.cool/Mintimate/secret/-/blob/main/SyncToGitHub.yml
           script: bash .cnb/scripts/download-releases.sh
-          exports:
-            weasel_file: weasel_file
-            squirrel_file: squirrel_file
-            fctix5_macOS_file: fctix5_macOS_file
-            wanxiang_file: wanxiang_file
         - name: 自动打包薄荷方案包
           image: docker.cnb.cool/mintimate/rime/deploy-schema
           settings:
@@ -37,13 +24,37 @@ $:
             user_recipe_list: 'iDvel/rime-ice:others/recipes/full'
             package_items: 'build opencc lua'
             zip_file: rime-ice-online.zip
-        - name: release 上传附件
+        - name: 核对六项附件
+          script: |
+            for file in weasel-installer-latest.exe Squirrel-latest.pkg Fcitx5-Rime.zip wanxiang-lts-zh-hans.gram oh-my-rime-online.zip rime-ice-online.zip; do
+              test -s "$file" || exit 1
+            done
+        - name: 准备采集 Release
+          type: git:release
+          options:
+            title: $CNB_BRANCH
+            preRelease: true
+            latest: false
+        - name: 上传附件
           image: cnbcool/attachments:latest
           settings:
             attachments:
-              - $weasel_file
-              - $squirrel_file
-              - $fctix5_macOS_file
-              - $wanxiang_file
+              - weasel-installer-latest.exe
+              - Squirrel-latest.pkg
+              - Fcitx5-Rime.zip
+              - wanxiang-lts-zh-hans.gram
               - oh-my-rime-online.zip
               - rime-ice-online.zip
+        - name: 发布 latest 下载
+          type: git:release
+          options:
+            title: $CNB_BRANCH
+            description: Auto Sync at $CNB_BRANCH
+            overlying: true
+            preRelease: false
+            latest: true
+        - name: 清理历史采集 Release
+          image: docker.cnb.cool/cnb/plugins/cnbcool/release-clean:latest
+          settings:
+            filter: RECENT_N=2
+            debug: false

@@ -14,7 +14,8 @@ export default defineConfig(({ mode }) => {
   return {
     server: {
       host: '0.0.0.0',
-      allowedHosts: true
+      allowedHosts: true,
+      proxy: { '/api/v1': 'http://127.0.0.1:9000' }
     },
     define: Object.fromEntries(Object.entries(publicEnv)
       .filter(([, value]) => value !== undefined)

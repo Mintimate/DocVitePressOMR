@@ -1,0 +1,43 @@
+"v*":
+  tag_push:
+    - name: 构建文档镜像
+      git:
+        lfs: true
+      docker:
+        image: node:22-bookworm
+      services:
+        - docker
+      stages:
+        - name: 准备公开站点参数
+          imports:
+            - https://cnb.cool/Mintimate/secret/-/blob/main/oh-my-rime-doc-build.yml
+          script: node .cnb/scripts/prepare-umami-env.mjs
+        - name: 构建、检查和发布
+          script: sh .cnb/scripts/image.sh
+  tag_deploy.production:
+    - name: 部署文档到 FlagShip
+      lock:
+        key: oh-my-rime-doc-production
+        wait: false
+      services:
+        - docker
+      stages:
+        - name: 检查正式版本和提交
+          script: sh .cnb/scripts/deploy.sh prepare
+          exports:
+            image_tag: DOC_IMAGE_TAG
+        - name: 更新 iSrvd 文档容器
+          imports:
+            - https://cnb.cool/Mintimate/secret/-/blob/main/oh-my-rime-doc-isrvd.yml
+          image: docker.cnb.cool/bring/tools/isrvddeploy@sha256:ab1add6fb458393b2c0d06f5b1deaa72e1233c4e2d00ab8b945e203a3a3e72c6
+          settings:
+            api_url: https://srv.mintimate.cn
+            api_token: $DOC_ISRVD_TOKEN
+            container: oh-my-rime-doc
+            service_name: docs
+            registry: $CNB_DOCKER_REGISTRY
+            image: $CNB_REPO_SLUG_LOWERCASE
+            tag: $DOC_IMAGE_TAG
+            image_prune: "false"
+        - name: 检查正式站点健康和版本
+          script: sh .cnb/scripts/deploy.sh verify

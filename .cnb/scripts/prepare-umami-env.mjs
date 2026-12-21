@@ -2,11 +2,10 @@ import { writeFileSync } from 'node:fs'
 import { resolveCaptchaBuildEnv } from '../../.vitepress/config/captcha.mjs'
 import { resolveUmamiConfig } from '../../.vitepress/config/umami.mjs'
 
-// EdgeOne CLI 的构建子进程不会继承 CNB 的全部环境变量。
-// 在 CLI 启动前准备 Vite 的公开配置，避免被拉取的 .env 覆盖。
+// 只把下列公开配置交给 VitePress，运行凭据留在服务器。
 for (const key of ['UMAMI_BASE_URL', 'UMAMI_WEBSITE_ID', 'UMAMI_SHARE_ID']) {
   if (!process.env[key]?.trim()) {
-    throw new Error(`Missing ${key}: check the CNB DocVitePressOMR.yaml import`)
+    throw new Error(`Missing ${key}: check the CNB oh-my-rime-doc-build.yml import`)
   }
 }
 
@@ -22,6 +21,10 @@ const publicEnv = {
     CAPTCHA_ENABLED: process.env.CAPTCHA_ENABLED,
     CAPTCHA_APP_ID: process.env.CAPTCHA_APP_ID,
   }),
+}
+
+if (publicEnv.CAPTCHA_ENABLED !== 'true' || !/^\d+$/.test(publicEnv.CAPTCHA_APP_ID || '')) {
+  throw new Error('Site releases require Tencent CAPTCHA and a public CAPTCHA_APP_ID')
 }
 
 const contents = Object.entries(publicEnv).map(([key, value]) => {
