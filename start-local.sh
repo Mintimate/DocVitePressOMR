@@ -68,8 +68,8 @@ cd "$PROJECT_ROOT"
 # 3. 检查并安装前端依赖
 echo -e "${YELLOW}[前端]${NC} 检查 Node 依赖..."
 if [ ! -d "node_modules" ]; then
-    echo -e "${YELLOW}[前端]${NC} 安装前端依赖 (npm install)..."
-    npm install
+    echo -e "${YELLOW}[前端]${NC} 安装前端依赖 (npm ci)..."
+    npm ci
 else
     echo -e "${GREEN}[前端]${NC} 检测到 node_modules 目录，跳过依赖安装"
 fi
