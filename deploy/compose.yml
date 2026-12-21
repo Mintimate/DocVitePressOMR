@@ -1,0 +1,19 @@
+name: oh-my-rime-doc
+services:
+  docs:
+    image: docker.cnb.cool/mintimate/rime/docvitepressomr:${DOC_VERSION:?Set DOC_VERSION to an existing image tag}
+    container_name: oh-my-rime-doc
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 96
+    env_file:
+      - .env
+    networks: [nexus-net]
+networks:
+  nexus-net:
+    external: true
+    name: nexus-net

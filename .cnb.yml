@@ -2,6 +2,7 @@
 include:
   - .cnb/pipeline/tag-push.yml
   - .cnb/pipeline/main-push.yml
+  - .cnb/pipeline/site.yml
 
 # WebIDE 修改不触发流水线
 .skip_project: &skip_project
@@ -21,4 +22,4 @@ $:
         - docker
       stages:
         - name: 安装依赖
-          script: yarn
+          script: npm ci

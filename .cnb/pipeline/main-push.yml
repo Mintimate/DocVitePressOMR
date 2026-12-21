@@ -1,4 +1,20 @@
-# 推送镜像 & 向量化知识库 & 构建部署
+.collect: &collect
+  - name: 创建采集日期标签
+    lock:
+      key: docs-mirror-tag
+      wait: false
+    stages:
+      - name: 标记本次采集
+        script: |
+          set -eu
+          day=$(date +%Y-%m-%d)
+          tag="$day"
+          if git ls-remote --exit-code --tags origin "refs/tags/$day" >/dev/null; then
+            tag="$day-$(date +%H%M%S)"
+          fi
+          git tag -a "$tag" -m "Mirror downloads $tag"
+          git push origin "refs/tags/$tag"
+
 main:
   push:
     # 向量化知识库
@@ -9,8 +25,8 @@ main:
           options:
             include: "**/*.md"
 
-    # 推送镜像
-    - name: 推送镜像
+    # 同步 GitHub
+    - name: 同步 GitHub
       imports:
         - https://cnb.cool/Mintimate/secret/-/blob/main/SyncToGitHub.yml
       stages:
@@ -24,52 +40,22 @@ main:
             branch: main
             force: true
 
-    # 构建产物
-    - name: 构建产物
-      imports:
-        - https://cnb.cool/Mintimate/secret/-/blob/main/DocVitePressOMR.yaml
-      docker:        
-        image: node:22
-        volumes:
-          - /root/.npm:copy-on-write
-          - node_modules:copy-on-write
+    - name: 文档构建检查
+      git:
+        lfs: true
+      docker:
+        image: node:22-bookworm
       stages:
-        - name: 部署流程
-          image: docker.cnb.cool/flyinbug/dev-ops/nodejs:latest
-          jobs:
-            - name: 准备 Umami 配置
-              script: node .cnb/scripts/prepare-umami-env.mjs
-            - name: 构建并部署
-              script:
-                - npm install -g edgeone
-                - PAGES_SOURCE=skills edgeone pages deploy -n oh-my-rime -t "$EO_SECRET" --json
+        - name: 采集和发布脚本测试
+          script: node --test .cnb/scripts/pipeline.test.mjs
+        - name: 检查文档和在线体验资源
+          script: npm ci --no-audit --no-fund && npm test && npm run build && node .cnb/scripts/check-site.mjs
+    - name: 服务端测试
+      docker:
+        image: golang:1.25-bookworm
+      stages:
+        - name: Go 测试
+          script: cd cloud-functions && go test ./...
 
-    # 定时清理（每7天）
-  "crontab: 0 0 */7 * *":
-    - name: 定时清理
-      stages:
-        - name: release clean
-          image: docker.cnb.cool/cnb/plugins/cnbcool/release-clean:latest
-          settings:
-            filter: "RECENT_N=2"
-            debug: false
-        - name: 制作标签
-          script: 
-            - DATETIME_TAG=$(date +%Y-%m-%d)
-            - git tag -a "$DATETIME_TAG" -m "Auto Sync at $DATETIME_TAG"
-            - git push origin "$DATETIME_TAG" -f
-
-    # 手动触发按钮（对应 .cnb/web_trigger.yml）
-  web_trigger_clean:
-    - name: 手动清理并打标签
-      stages:
-        - name: release clean
-          image: docker.cnb.cool/cnb/plugins/cnbcool/release-clean:latest
-          settings:
-            filter: "RECENT_N=2"
-            debug: false
-        - name: 制作标签
-          script: 
-            - DATETIME_TAG=$(date +%Y-%m-%d)
-            - git tag -a "$DATETIME_TAG" -m "Auto Sync at $DATETIME_TAG"
-            - git push origin "$DATETIME_TAG" -f
+  "crontab: 0 0 */7 * *": *collect
+  web_trigger_clean: *collect

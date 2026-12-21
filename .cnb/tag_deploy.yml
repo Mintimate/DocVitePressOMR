@@ -1,0 +1,7 @@
+environments:
+  - name: production
+    description: 将选定的正式版本部署到 FlagShip 薄荷文档站
+    permissions:
+      roles: [master, owner]
+    env:
+      tag_name: $CNB_BRANCH

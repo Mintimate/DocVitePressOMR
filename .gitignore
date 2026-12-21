@@ -4,6 +4,7 @@
 ## VitePress ##
 /.vitepress/dist
 /.vitepress/cache
+/.vitepress/page-times.json
 
 ## Yarn ##
 /yarn.lock

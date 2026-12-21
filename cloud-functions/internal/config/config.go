@@ -10,7 +10,7 @@
 //	AI_MODEL              — 模型名称，如 hunyuan-t1-20250711
 //	AI_MCP_BASE_URL       — （可选）MCP 专用 AI 基础 URL，留空则复用 AI_BASE_URL
 //	RAG_SYSTEM_PROMPT     — （可选）RAG 系统提示词
-//	AGENT_BASE_URL        — （可选）Oh My Rime Agent 服务地址，默认 https://oh-my-rime.agent.mintimate.cc
+//	AGENT_BASE_URL        — （可选）同一 Docker 网络内的 Oh My Rime Agent 服务地址
 //	CAPTCHA_ENABLED       — true 或 1 启用验证码，留空则根据 CAPTCHA_TYPE 是否非空判断
 //	CAPTCHA_TYPE          — 验证码类型: cloudflare / tencent / geetest / google_v2 / google_v3
 //	CAPTCHA_APP_ID        — 腾讯云验证码应用 ID
@@ -155,7 +155,7 @@ func agentBaseURL() string {
 	if value := strings.TrimSpace(os.Getenv("AGENT_BASE_URL")); value != "" {
 		return strings.TrimRight(value, "/")
 	}
-	return "https://oh-my-rime.agent.mintimate.cc"
+	return "http://oh-my-rime-agent:9001"
 }
 
 // CORSMiddleware returns a Gin middleware that sets CORS headers and handles OPTIONS preflight.

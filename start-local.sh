@@ -68,8 +68,8 @@ cd "$PROJECT_ROOT"
 # 3. 检查并安装前端依赖
 echo -e "${YELLOW}[前端]${NC} 检查 Node 依赖..."
 if [ ! -d "node_modules" ]; then
-    echo -e "${YELLOW}[前端]${NC} 安装前端依赖 (npm install)..."
-    npm install
+    echo -e "${YELLOW}[前端]${NC} 安装前端依赖 (npm ci)..."
+    npm ci
 else
     echo -e "${GREEN}[前端]${NC} 检测到 node_modules 目录，跳过依赖安装"
 fi
@@ -81,7 +81,7 @@ echo -e "${CYAN}=========================================${NC}"
 echo ""
 
 # 加载 .env 文件中的环境变量（Go 后端不会自动读取 .env）
-# 这样 AI_BASE_URL、AI_API_KEY、AI_MODEL 等后端必需变量才能生效
+# 文档助手使用独立 Agent，模型与知识库密钥由 Agent 管理。
 # 注意：不能用 source，因为 .env 中的值可能含有括号等 shell 特殊字符
 if [ -f "$PROJECT_ROOT/.env" ]; then
     echo -e "${GREEN}[环境]${NC} 加载 .env 文件..."
@@ -99,8 +99,9 @@ fi
 
 # 设置本地开发环境变量，覆盖 .env 中的生产配置
 # 确保前端 AI 聊天组件能正确定位到本地 Go Agent 代理
-export AI_AGENT_API_URL=http://localhost:9000/api/v1/agent/chat/stream
-export AGENT_BASE_URL="${AGENT_BASE_URL:-https://oh-my-rime.agent.mintimate.cc}"
+export AI_AGENT_API_URL=/api/v1/agent/chat/stream
+export AGENT_BASE_URL="${AGENT_BASE_URL:-http://127.0.0.1:9001}"
+export PORT=9000
 
 # 两个进程共用 Go 的验证码开关，避免 Vite 从独立的环境文件开启验证码。
 if ! [[ "${CAPTCHA_ENABLED:-}" =~ [^[:space:]] ]]; then
@@ -114,7 +115,7 @@ fi
 # 4. 启动 Go 后端
 echo -e "${GREEN}[后端]${NC} 启动 Go 服务 (端口 :9000)..."
 cd "$BACKEND_DIR"
-go run index.go &
+go run . &
 BACKEND_PID=$!
 cd "$PROJECT_ROOT"
 
