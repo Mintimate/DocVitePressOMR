@@ -1,4 +1,4 @@
-# .cnb.yml - 仅包含 include 列表
+# main 定时与手动采集创建 mirror-*，v* 只负责文档站镜像发布和部署。
 include:
   - .cnb/pipeline/tag-push.yml
   - .cnb/pipeline/main-push.yml

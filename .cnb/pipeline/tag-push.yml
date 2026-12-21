@@ -1,5 +1,5 @@
-# 日期标签仅用于下载镜像。先准备所有文件，上传完成后再提升为 latest。
-"20??-??-??*":
+# 采集独立于 v* 站点发布。只有完整的 latest 发布成功后才轮换旧批次。
+"mirror-20??-??-??*":
   tag_push:
     - name: 更新下载镜像
       lock:
@@ -8,6 +8,8 @@
       docker:
         image: node:22-bookworm
       stages:
+        - name: 核对采集标签和发布状态
+          script: node .cnb/scripts/mirror-releases.mjs check
         - name: 下载上游客户端和语言模型
           imports:
             - https://cnb.cool/Mintimate/secret/-/blob/main/SyncToGitHub.yml
@@ -45,6 +47,8 @@
               - wanxiang-lts-zh-hans.gram
               - oh-my-rime-online.zip
               - rime-ice-online.zip
+        - name: 确认六项附件已上传
+          script: node .cnb/scripts/mirror-releases.mjs verify
         - name: 发布 latest 下载
           type: git:release
           options:
@@ -53,8 +57,5 @@
             overlying: true
             preRelease: false
             latest: true
-        - name: 清理历史采集 Release
-          image: docker.cnb.cool/cnb/plugins/cnbcool/release-clean:latest
-          settings:
-            filter: RECENT_N=2
-            debug: false
+        - name: 保留最近三批采集 Release 和 Tag
+          script: node .cnb/scripts/mirror-releases.mjs prune

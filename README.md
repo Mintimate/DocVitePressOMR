@@ -18,7 +18,7 @@ npm run dev
 
 ```bash
 npm test
-node --test .cnb/scripts/pipeline.test.mjs
+node --test .cnb/scripts/*.test.mjs
 npm run build
 node .cnb/scripts/check-site.mjs
 (cd cloud-functions && go test ./...)
@@ -29,12 +29,16 @@ node .cnb/scripts/check-site.mjs
 | 操作 | 结果 |
 | --- | --- |
 | 更新 main | 更新知识库、同步 GitHub、检查文档构建与 Go 服务 |
-| 定时采集或在 main 执行「更新 latest 下载资源」 | 创建日期 Tag，采集四项上游资源并打包两个在线方案。六项附件上传后再将该 Release 设为 latest |
+| 定时采集或在 main 执行「更新 latest 下载资源」 | 创建 `mirror-YYYY-MM-DD` 标签，采集四项上游资源并打包两个在线方案。确认六项附件已上传后更新 latest Release，再保留最近三批采集结果 |
 | 推送 `vX.Y.Z-rc.N` | 仅发布 `X.Y.Z-rc.N` 候选镜像 |
 | 推送 `vX.Y.Z` | 发布 `X.Y.Z` 镜像并更新 Docker 的 `latest`，线上版本保持不变 |
 | 在 [CNB Tag 页](https://cnb.cool/Mintimate/rime/DocVitePressOMR/-/tags) 选择正式版，点击「部署 → production」 | 校验镜像版本、架构和源码提交，锁定摘要后由 iSrvd 更新文档服务 |
 
-日期 Tag 与版本 Tag 使用独立流水线。当天重复采集会在日期后附加时间，保留既有标签。下载入口继续使用 `/-/releases/latest/download/<文件名>`。发布转生产前，确保该 Tag 已包含部署配置、正式域名已指向新服务、构建已成功。仅允许仓库管理员或负责人执行生产部署。请保护版本 Tag，避免已有版本被覆盖。
+下载入口继续使用 `/-/releases/latest/download/<文件名>`。采集使用北京时间，同日再次采集使用 `mirror-YYYY-MM-DD-HHMMSS`。标签需保留流水线生成的注释。历史日期采集标签随新批次逐步轮换，无需重命名。
+
+只有当前采集成为 latest 且六项附件完整后才清理。保留当前批次和最近两批成功采集，旧批次先删除 Release，再按原对象 ID 删除对应 Tag。清理跳过普通版本、RC、手动标签、草稿与预发布。新建采集失败时，已有下载不受影响。
+
+发布转生产前，确保该 Tag 已包含部署配置、正式域名已指向新服务、构建已成功。仅允许仓库管理员或负责人执行生产部署。请保护版本 Tag，避免已有版本被覆盖。
 
 ## 在 iSrvd 安装文档站
 
