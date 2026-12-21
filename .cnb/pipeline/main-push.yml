@@ -1,5 +1,5 @@
 .collect: &collect
-  - name: 创建采集日期标签
+  - name: 创建下载镜像采集标签
     lock:
       key: docs-mirror-tag
       wait: false
@@ -7,10 +7,11 @@
       - name: 标记本次采集
         script: |
           set -eu
-          day=$(date +%Y-%m-%d)
-          tag="$day"
-          if git ls-remote --exit-code --tags origin "refs/tags/$day" >/dev/null; then
-            tag="$day-$(date +%H%M%S)"
+          export TZ=Asia/Shanghai
+          tag="mirror-$(date +%Y-%m-%d)"
+          existing=$(git ls-remote --refs --tags origin "refs/tags/$tag")
+          if [ -n "$existing" ]; then
+            tag="$tag-$(date +%H%M%S)"
           fi
           git tag -a "$tag" -m "Mirror downloads $tag"
           git push origin "refs/tags/$tag"
@@ -47,7 +48,7 @@ main:
         image: node:22-bookworm
       stages:
         - name: 采集和发布脚本测试
-          script: node --test .cnb/scripts/pipeline.test.mjs
+          script: node --test .cnb/scripts/*.test.mjs
         - name: 检查文档和在线体验资源
           script: npm ci --no-audit --no-fund && npm test && npm run build && node .cnb/scripts/check-site.mjs
     - name: 服务端测试
