@@ -45,7 +45,7 @@ node .cnb/scripts/check-site.mjs
 1. 使用 [deploy/compose.yml](deploy/compose.yml) 创建项目 `oh-my-rime-doc`，服务名为 `docs`。在项目 `.env` 填写首次安装的 `DOC_VERSION`（例如 `1.0.0-rc.2`），也可直接将模板的 image 替换为已核实的 `版本@sha256:摘要`。首次安装前先创建外部网络 `nexus-net`，将网关和 Agent 接入。后续发布只更新 `docs` 的镜像，保留服务器端的配置。
 2. 按 [.env.example](.env.example) 配置验证码。镜像默认开启腾讯云验证码，`AGENT_BASE_URL=http://oh-my-rime-agent:9001`。在 `TRUSTED_PROXIES` 中只信任直接代理的地址，网关 IP 变更后同步更新。项目无需挂载数据库、映射宿主机端口或保存上游模型、知识库与执行沙箱密钥。
 3. 从网关检查 `http://oh-my-rime-doc:8080/api/v1/health`、中英文页面、在线体验和验证码。切换时让 Caddy 把文档域名转发至 `oh-my-rime-doc:8080`，保留原 Host 和 HTTPS 协议信息。聊天接口 `/api/v1/agent/chat/stream` 使用同源 SSE，避免缓存和响应缓冲。仅代理 Agent 的会话 Cookie，HTTPS 下支持多轮对话。`/mcp` 及其子路径保留下线公告，旧工具接口默认关闭。
-4. 生产流水线从 `Mintimate/secret/oh-my-rime-doc-isrvd.yml` 读取 `DOC_ISRVD_TOKEN`，仅授权文档仓库、正式 Tag、`tag_deploy.production` 和固定摘要的 iSrvd 插件。轮换插件时同步更新允许的镜像。账号只需查版本、列容器和重部署 Compose 的权限。iSrvd 重部署权限仍覆盖其他项目，应保护令牌并在过期前轮换。
+4. 生产部署步骤从 `Mintimate/secret/oh-my-rime-doc-isrvd.yml` 读取主控地址 `DOC_ISRVD_URL` 和令牌 `DOC_ISRVD_TOKEN`。密钥仅授权文档仓库、正式 Tag、`tag_deploy.production` 和 `docker.cnb.cool/bring/tools/isrvddeploy:latest`。插件更新后也能读取部署凭据，请核对插件来源。账号只需查版本、列容器和重部署 Compose 的权限。iSrvd 重部署权限仍覆盖其他项目，应保护令牌并在过期前轮换。
 5. 部署最后核对 `https://www.mintimate.cc/api/v1/health` 的实际版本。失败时检查容器状态、域名路由和缓存，按需重新部署上一正式 Tag 或在 iSrvd 恢复历史配置。不要启用跟随 `latest` 的自动更新。
 
 ## Umami 访客统计

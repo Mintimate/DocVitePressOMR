@@ -47,20 +47,64 @@ test('deployment binds a stable version to its commit and digest', t => {
   }
 })
 
-test('download names match the four upstream Release attachments', t => {
+function downloadFixture(t, response) {
   const { cwd, executable, run } = fixture(t)
+  writeFileSync(join(cwd, 'release.json'), response)
   executable('curl', [
     'case "$*" in',
-    '  *api.github.com*) echo \'{"assets":[{"name":"a.exe","browser_download_url":"https://github.com/a.exe"},{"name":"b.pkg","browser_download_url":"https://github.com/b.pkg"},{"name":"c-Rime.zip","browser_download_url":"https://github.com/c-Rime.zip"},{"name":"d.gram","browser_download_url":"https://github.com/d.gram"}]}\' ;;',
-    '  *) while [ "$1" != -o ]; do shift; done; echo test > "$2" ;;',
+    '  *api.github.com*)',
+    '    case "$*" in *--location-trusted*) exit 2 ;; esac',
+    '    case "$*" in *"--location "*"--proto =https"*) ;; *) echo \'{"message":"Moved Permanently"}\'; exit 0 ;; esac',
+    '    case "$*" in *RIME-LMDG*) exit 3 ;; esac',
+    '    cat release.json ;;',
+    '  *)',
+    '    case "$*" in *Authorization*|*test-only*|*--header*) exit 4 ;; esac',
+    '    while [ "$1" != -o ]; do shift; done',
+    '    echo "$3" > "$2" ;;',
     'esac'
   ].join('\n'))
   executable('node', 'exec "' + process.execPath + '" "$@"')
-  const result = run('download-releases.sh', '2026-12-21')
+  const result = run('download-releases.sh', 'mirror-2026-12-22')
+  return { result, cwd }
+}
+
+test('follow repo redirects and keep the Simplified model even when Traditional is listed first', t => {
+  const names = ['a.exe', 'b.pkg', 'Fcitx5-Rime.zip', 'wanxiang-lts-zh-hant.gram', 'wanxiang-lts-zh-hans.gram']
+  const assets = names.map(name => ({ name, browser_download_url: 'https://github.com/example/' + name }))
+  const { cwd, result } = downloadFixture(t, JSON.stringify({ assets }))
   assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /amzxyz\/rime-wanxiang-data tags\/LTS/)
   const yaml = readFileSync('.cnb/pipeline/tag-push.yml', 'utf8')
-  for (const name of ['weasel-installer-latest.exe','Squirrel-latest.pkg','Fcitx5-Rime.zip','wanxiang-lts-zh-hans.gram']) {
+  for (const [name, upstream] of [
+    ['weasel-installer-latest.exe', 'a.exe'],
+    ['Squirrel-latest.pkg', 'b.pkg'],
+    ['Fcitx5-Rime.zip', 'Fcitx5-Rime.zip'],
+    ['wanxiang-lts-zh-hans.gram', 'wanxiang-lts-zh-hans.gram']
+  ]) {
     assert.ok(yaml.includes('- ' + name))
-    assert.equal(readFileSync(join(cwd, name), 'utf8').trim(), 'test')
+    assert.equal(readFileSync(join(cwd, name), 'utf8').trim(), 'https://github.com/example/' + upstream)
   }
+})
+
+test('report the failed upstream without logging credentials or raw error responses', t => {
+  for (const [response, reason] of [
+    ['<html>private-error</html>', 'invalid JSON'],
+    ['{"message":"private-error"}', 'no assets array'],
+    ['{"assets":[]}', 'missing asset .exe'],
+    ['{"assets":[{"name":"a.exe","browser_download_url":"https://untrusted.invalid/a.exe"}]}', 'invalid download URL']
+  ]) {
+    const { result } = downloadFixture(t, response)
+    assert.notEqual(result.status, 0)
+    assert.ok(result.stderr.includes('rime/weasel latest:') && result.stderr.includes(reason), result.stderr)
+    assert.doesNotMatch(result.stderr + result.stdout, /TypeError|test-only|private-error/)
+  }
+})
+
+test('production uses the latest deploy plugin with the server URL and token imported together', () => {
+  const yaml = readFileSync('.cnb/pipeline/site.yml', 'utf8')
+  assert.match(yaml, /^\s+image: docker\.cnb\.cool\/bring\/tools\/isrvddeploy:latest$/m)
+  assert.match(yaml, /^\s+api_url: \$DOC_ISRVD_URL$/m)
+  assert.match(yaml, /^\s+api_token: \$DOC_ISRVD_TOKEN$/m)
+  assert.match(yaml, /^\s+tag: \$DOC_IMAGE_TAG$/m)
+  assert.doesNotMatch(yaml, /isrvddeploy@|api_url:\s*https?:/)
 })
