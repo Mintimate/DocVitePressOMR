@@ -5,6 +5,9 @@
       lock:
         key: docs-downloads
         wait: true
+      # 下载资源来自上游，采集不使用站点的 LFS 文件。
+      git:
+        lfs: false
       docker:
         image: node:22-bookworm
       stages:
@@ -58,4 +61,12 @@
             preRelease: false
             latest: true
         - name: 保留最近三批采集 Release 和 Tag
-          script: node .cnb/scripts/mirror-releases.mjs prune
+          script: |
+            set -eu
+            hook=$(git rev-parse --git-path hooks/pre-push)
+            if [ -x "$hook" ] && grep -q git-lfs "$hook" && ! command -v git-lfs >/dev/null; then
+              apt-get -o Acquire::Retries=2 update -qq
+              apt-get install -y --no-install-recommends git-lfs
+              git lfs version
+            fi
+            node .cnb/scripts/mirror-releases.mjs prune

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { batchKey, collectionTags, listReleases, plan, prune, removeTag } from './mirror-releases.mjs'
@@ -34,8 +34,9 @@ function fixture() {
     assert.match(path, /^\/tags\//)
     return releases.get(path.slice(6)) ?? null
   }
-  const drop = (name, oid) => {
+  const drop = (name, oid, dryRun) => {
     assert.equal(oid, tags.get(name))
+    if (dryRun) return
     assert.ok(!releases.has(name))
     actions.push('tag ' + name)
   }
@@ -100,6 +101,17 @@ test('missing attachments, stale latest or a changed tag stop deletion', async (
   }
 })
 
+test('a failing pre-push hook leaves all Releases and tags intact', async () => {
+  const { tags, actions, request, releases } = fixture()
+  const blocked = (name, oid, dryRun) => {
+    assert.equal(dryRun, true)
+    throw new Error('git-lfs was not found')
+  }
+  await assert.rejects(prune(current, request, tags, () => tags, blocked), /git-lfs/)
+  assert.deepEqual(actions, [])
+  assert.equal(releases.size, 4)
+})
+
 test('release deletion failure or delayed deletion preserves the tag', async () => {
   for (const failed of [true, false]) {
     const { tags, actions, request, drop } = fixture()
@@ -150,6 +162,11 @@ test('real Git: verify annotations in a fresh checkout, refuse stale ID, delete 
   git('remote', 'add', 'origin', join(tmp, 'remote.git'))
   const found = collectionTags()
   assert.deepEqual([...found.keys()].sort(), [previous[0], current])
+  const hook = join(process.cwd(), '.git/hooks/pre-push')
+  writeFileSync(hook, '#!/bin/sh\necho "git-lfs was not found" >&2\nexit 1\n', {mode: 0o755})
+  assert.throws(() => removeTag(previous[0], found.get(previous[0]), true), /git-lfs was not found/)
+  writeFileSync(hook, '#!/bin/sh\nexit 0\n')
+  removeTag(previous[0], found.get(previous[0]), true)
   assert.throws(() => removeTag(previous[0], found.get(current)))
   assert.equal(git('ls-remote', '--tags', '--refs', 'origin').split('\n').length, 5)
   removeTag(previous[0], found.get(previous[0]))

@@ -56,9 +56,10 @@ export function collectionTags() {
   return tags
 }
 
-export function removeTag(name, oid) {
+export function removeTag(name, oid, dryRun = false) {
   const ref = 'refs/tags/' + name
-  git('push', '--no-follow-tags', '--force-with-lease=' + ref + ':' + oid, 'origin', ':' + ref)
+  git('push', ...(dryRun ? ['--dry-run'] : []), '--no-follow-tags',
+    '--force-with-lease=' + ref + ':' + oid, 'origin', ':' + ref)
 }
 
 async function api(suffix = '', method = 'GET') {
@@ -119,6 +120,8 @@ export async function prune(current, request = api, tags = collectionTags(), ref
   const candidates = plan(tags, releases, current)
   assertLatest(await request('/latest'), current)
   console.log('Expired mirror batches:', candidates.join(', ') || 'none')
+  // Run the actual Git hooks and check leases before the first Release deletion.
+  for (const name of candidates) drop(name, tags.get(name), true)
   for (const name of candidates) {
     const oid = tags.get(name)
     const release = releases.get(name)
