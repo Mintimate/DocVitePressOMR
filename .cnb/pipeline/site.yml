@@ -29,9 +29,9 @@
         - name: 更新 iSrvd 文档容器
           imports:
             - https://cnb.cool/Mintimate/secret/-/blob/main/oh-my-rime-doc-isrvd.yml
-          image: docker.cnb.cool/bring/tools/isrvddeploy@sha256:ab1add6fb458393b2c0d06f5b1deaa72e1233c4e2d00ab8b945e203a3a3e72c6
+          image: docker.cnb.cool/bring/tools/isrvddeploy:latest
           settings:
-            api_url: https://srv.mintimate.cn
+            api_url: $DOC_ISRVD_URL
             api_token: $DOC_ISRVD_TOKEN
             container: oh-my-rime-doc
             service_name: docs
